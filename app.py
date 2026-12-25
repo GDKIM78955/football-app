@@ -1,5 +1,5 @@
 # ==============================================================================
-# [PART 1-A] 기본 설정 · 로고/SVG 엔진 · 밸런스 패치 · AI 기준시즌 강제검색 & 근거 리포트
+# [PART 1-A] 기본 설정 · 로고/SVG 엔진 · 밸런스 패치 · AI 스샷(TM & FotMob) 엔진
 # ==============================================================================
 import streamlit as st
 import streamlit.components.v1 as components
@@ -488,7 +488,7 @@ def render_copyable_infographic(card_inner_html, filename="scouting_infographic"
         </script></body></html>"""
     components.html(full_doc, height=height, scrolling=True)
 
-# ================= [AI 자동화 엔진] 실시간 모델 탐색 · 스샷 TM/나이 추출 · 기준시즌 강제검색 =================
+# ================= [AI 자동화 엔진] 실시간 모델 탐색 · TM 스샷 · FotMob 영어 스샷 번역 추출 =================
 DEFAULT_GEMINI_API_KEY = ""  # 로컬 전용 자동 키 입력칸 (Streamlit Cloud 배포 시 비워두고 Secrets 사용)
 
 FALLBACK_MODEL_CANDIDATES = [
@@ -671,6 +671,30 @@ JSON 키 목록:
     except Exception as e:
         return {}, used_m, f"JSON 파싱 오류: {e}"
 
+def gemini_extract_fotmob_stats_from_images(api_key, img_files_list, is_gk=False, preferred_model=""):
+    pos_hint = "골키퍼(GK)" if is_gk else "필드 플레이어"
+    prompt = f"""업로드된 FotMob 선수 시즌 스탯 스크린샷({len(img_files_list)}장, 영문 또는 한글)을 모두 합쳐서 정확히 읽고, 아래 JSON 형식으로만 출력해줘. 마크다운이나 설명 없이 오직 JSON 객체만 출력해.
+현재 선수 포지션 유형: {pos_hint}
+⚠️ 핵심 규칙:
+1. 스크린샷에 실제로 보이는 숫자만 정확히 추출하고, 스크린샷에 안 보이는 항목은 절대 추측하지 말고 반드시 null 로 출력해.
+2. 'Per 90'(90분당) 수치가 아니라 반드시 **시즌 총합(Total)** 숫자를 읽어줘. (예: Matches, Started, Minutes played, Goals, xG, Shots, Shots on target, Penalties / Penalty goals, Assists, xA, Chances created, Big chances created, Successful dribbles, Touches in opposition box)
+3. 퍼센트 항목(Pass accuracy, Duels won %, Aerial duels won %)은 '%' 기호를 뺀 숫자(예: 84.5)로 출력해.
+4. tackles 항목: 'Defensive actions'(수비적 행동) 총합이 보이면 그 숫자를 우선 넣고, 없으면 'Tackles won' 또는 'Tackles' 총합을 넣어줘.
+5. 골키퍼 항목(해당 시): Saves(gk_saves), Goals conceded(gk_conceded), Goals prevented(gk_prevented, 음수 가능), Clean sheets(gk_cs), Errors led to goal(gk_errors), High claims(gk_claims)
+6. summary: 스크린샷에서 읽어온 주요 항목들을 한국어 한 줄로 요약해줘 (예: "34경기 2910분 · 16골(xG 14.2) 8도움(xA 6.5) · 평점 7.58 인식 완료")
+JSON 키 목록:
+{{"matches":null,"starts":null,"mins":null,"rating":null,"goals":null,"xg":null,"shots":null,"sot":null,"pk":null,"assists":null,"xa":null,"chances":null,"big_chances":null,"pass_pct":null,"dribbles":null,"touches_box":null,"duels_pct":null,"aerial_pct":null,"tackles":null,"gk_saves":null,"gk_conceded":null,"gk_prevented":null,"gk_cs":null,"gk_errors":null,"gk_claims":null,"summary":""}}"""
+    parts = [{"text": prompt}]
+    for img_bytes, mime_type in img_files_list:
+        parts.append({"inline_data": {"mime_type": mime_type, "data": base64.b64encode(img_bytes).decode("utf-8")}})
+    txt, used_m, err = call_gemini_with_fallback(api_key, parts, use_search=False, preferred_model=preferred_model)
+    if err: return {}, used_m, err
+    try:
+        m_obj = re.search(r'\{.*\}', txt, re.DOTALL)
+        return (json.loads(m_obj.group(0)) if m_obj else {}), used_m, None
+    except Exception as e:
+        return {}, used_m, f"JSON 파싱 오류: {e}"
+
 if "extracted_roster" not in st.session_state:
     st.session_state["extracted_roster"] = []
 if "working_gemini_models" not in st.session_state:
@@ -683,6 +707,8 @@ if "ai_target_season_sel" not in st.session_state:
     st.session_state["ai_target_season_sel"] = "2025/26 시즌"
 if "ai_target_season_custom" not in st.session_state:
     st.session_state["ai_target_season_custom"] = "2029/30 시즌"
+if "last_fotmob_ocr_msg" not in st.session_state:
+    st.session_state["last_fotmob_ocr_msg"] = None
 
 with st.sidebar:
     st.markdown("### 🤖 제미나이 AI 자동화 설정")
@@ -2005,12 +2031,97 @@ with tab1:
 
 _part1b_end = True
 # ==============================================================================
-# [PART 2] TAB 2 (FotMob 예측) · TAB 3 (유사 사례 Comps) · TAB 4 (사후 검증)
+# [PART 2-A] TAB 2 (FotMob 영어 스샷 자동 번역·입력 + 시즌 성적 프로젝션)
 # ==============================================================================
 
 # ================= TAB 2: FotMob 시즌 성적 & 이적 예측 =================
 with tab2:
     st.subheader("📱 FotMob 스타일 시즌 스탯 입력 & 이적 첫 시즌 성적 프로젝션")
+
+    if st.session_state.get("last_fotmob_ocr_msg"):
+        st.success(st.session_state["last_fotmob_ocr_msg"])
+        st.session_state["last_fotmob_ocr_msg"] = None
+
+    with st.container(border=True):
+        st.markdown("##### 📸 FotMob 영어 스탯 스크린샷 업로드 ➔ 자동 번역 & 100% 정확 입력")
+        if not st.session_state.get("gemini_api_key_val"):
+            st.warning("⚠️ 좌측 사이드바에서 Gemini API 키를 먼저 입력해 주세요.")
+        else:
+            fm_up_c1, fm_up_c2 = st.columns([2.2, 1])
+            with fm_up_c1:
+                fotmob_imgs = st.file_uploader(
+                    "FotMob 선수 시즌 스탯 스샷 업로드 (길면 2~3장 동시 업로드 가능 · 영어/한글 모두 인식)",
+                    type=["png", "jpg", "jpeg", "webp"],
+                    accept_multiple_files=True,
+                    key=f"fotmob_ocr_uploader_{k_id}"
+                )
+            with fm_up_c2:
+                st.write("")
+                st.write("")
+                if st.button("⚡ FotMob 스샷 읽고 스탯 자동 채우기", type="primary", use_container_width=True, disabled=not fotmob_imgs, key=f"fotmob_ocr_btn_{k_id}"):
+                    img_payload_list = [(f.getvalue(), f.type) for f in fotmob_imgs]
+                    is_gk_hint = "GK" in main_position
+                    with st.spinner(f"AI({active_gemini_model or '자동 탐색'})가 FotMob 스샷 {len(img_payload_list)}장을 번역·판독 중입니다..."):
+                        fm_data, used_m_fm, err_fm = gemini_extract_fotmob_stats_from_images(
+                            st.session_state["gemini_api_key_val"], img_payload_list, is_gk=is_gk_hint, preferred_model=active_gemini_model
+                        )
+                        if err_fm:
+                            st.error(f"⚠️ 스샷 인식 실패: {err_fm}")
+                        elif fm_data:
+                            int_bounds_fm = {
+                                "matches": ("f_matches", 1, 70),
+                                "starts": ("f_starts", 0, 70),
+                                "mins": ("f_mins", 90, 5500),
+                                "goals": ("f_goals", 0, 80),
+                                "shots": ("f_shots", 0, 350),
+                                "sot": ("f_sot", 0, 200),
+                                "pk": ("f_pk", 0, 30),
+                                "assists": ("f_assists", 0, 60),
+                                "chances": ("f_chances", 0, 250),
+                                "big_chances": ("f_big_chances", 0, 80),
+                                "dribbles": ("f_dribbles", 0, 250),
+                                "touches_box": ("f_touches_box", 0, 600),
+                                "tackles": ("f_tackles", 0, 1500),
+                                "gk_saves": ("f_gk_saves", 0, 300),
+                                "gk_conceded": ("f_gk_conceded", 0, 150),
+                                "gk_cs": ("f_gk_cs", 0, 45),
+                                "gk_errors": ("f_gk_errors", 0, 20),
+                                "gk_claims": ("f_gk_claims", 0, 120)
+                            }
+                            flt_bounds_fm = {
+                                "rating": ("f_rating", 5.0, 10.0),
+                                "xg": ("f_xg", 0.0, 80.0),
+                                "xa": ("f_xa", 0.0, 60.0),
+                                "pass_pct": ("f_pass_pct", 30.0, 100.0),
+                                "duels_pct": ("f_duels_pct", 20.0, 100.0),
+                                "aerial_pct": ("f_aerial_pct", 20.0, 100.0),
+                                "gk_prevented": ("f_gk_prevented", -30.0, 40.0)
+                            }
+                            updated_cnt = 0
+                            for k_src, (k_dst, lo, hi) in int_bounds_fm.items():
+                                if fm_data.get(k_src) is not None:
+                                    try:
+                                        st.session_state[k_dst] = max(lo, min(hi, int(float(fm_data[k_src]))))
+                                        updated_cnt += 1
+                                    except Exception:
+                                        pass
+                            for k_src, (k_dst, lo, hi) in flt_bounds_fm.items():
+                                if fm_data.get(k_src) is not None:
+                                    try:
+                                        v_f = float(fm_data[k_src])
+                                        if k_src == "rating" and v_f <= 0:
+                                            continue
+                                        st.session_state[k_dst] = round(max(lo, min(hi, v_f)), 2)
+                                        updated_cnt += 1
+                                    except Exception:
+                                        pass
+
+                            sum_txt = str(fm_data.get("summary", "")).strip()
+                            st.session_state["last_fotmob_ocr_msg"] = f"✅ FotMob 스샷 {len(img_payload_list)}장 인식 완료 ({used_m_fm} · {updated_cnt}개 항목 자동 입력)! {sum_txt}"
+                            st.session_state["form_key_id"] += 1
+                            st.rerun()
+                        else:
+                            st.warning("⚠️ 스샷에서 스탯을 읽지 못했습니다. 숫자가 잘 보이는지 확인해 주세요.")
 
     winter_data_source = st.radio(
         "📋 데이터 입력 기준 모드 선택",
@@ -2048,7 +2159,7 @@ with tab2:
     with f_c3: f_to_l = st.selectbox("이적할 리그", list(LEAGUE_WEIGHTS.keys()), index=list(LEAGUE_WEIGHTS.keys()).index(in_to_league_choice) if in_to_league_choice in LEAGUE_WEIGHTS else 0, key=f"f_tab_to_l_{k_id}")
     with f_c4:
         default_input_val = st.session_state.get(state_mins_key, 1440 if is_winter_mode else 3000)
-        f_target_mins = st.number_input("이적 팀 예상 출전 시간(분)", min_value=90, max_value=4500, value=int(default_input_val), step=90, key=state_mins_key)
+        f_target_mins = st.number_input("이적 팀 예상 출전 시간(분)", min_value=90, max_value=4500, value=max(90, min(4500, int(default_input_val))), step=90, key=state_mins_key)
 
     raw_l_factor = LEAGUE_WEIGHTS[f_from_l] / LEAGUE_WEIGHTS[f_to_l]
     if LEAGUE_WEIGHTS[f_to_l] > LEAGUE_WEIGHTS[f_from_l]:
@@ -2061,10 +2172,10 @@ with tab2:
 
     st.divider()
     b1, b2, b3, b4 = st.columns(4)
-    with b1: in_matches = st.number_input("출전 경기 (Matches)", 1, 70, value=min(int(st.session_state["f_matches"]), 70), key=f"in_matches_box_{k_id}")
-    with b2: in_starts = st.number_input("선발 출전 (Starts)", 0, 70, value=min(int(st.session_state["f_starts"]), 70), key=f"in_starts_box_{k_id}")
-    with b3: in_mins = st.number_input("출전 시간 (Minutes)", 90, 5500, value=min(int(st.session_state["f_mins"]), 5500), key=f"in_mins_box_{k_id}")
-    with b4: in_rating = st.number_input("FotMob 평균 평점", 5.0, 10.0, value=float(st.session_state["f_rating"]), step=0.01, key=f"in_rating_box_{k_id}")
+    with b1: in_matches = st.number_input("출전 경기 (Matches)", 1, 70, value=max(1, min(int(st.session_state["f_matches"]), 70)), key=f"in_matches_box_{k_id}")
+    with b2: in_starts = st.number_input("선발 출전 (Starts)", 0, 70, value=max(0, min(int(st.session_state["f_starts"]), 70)), key=f"in_starts_box_{k_id}")
+    with b3: in_mins = st.number_input("출전 시간 (Minutes)", 90, 5500, value=max(90, min(int(st.session_state["f_mins"]), 5500)), key=f"in_mins_box_{k_id}")
+    with b4: in_rating = st.number_input("FotMob 평균 평점", 5.0, 10.0, value=max(5.0, min(10.0, float(st.session_state["f_rating"]))), step=0.01, key=f"in_rating_box_{k_id}")
 
     st.session_state["f_mins"] = in_mins
     st.session_state["f_rating"] = in_rating
@@ -2076,39 +2187,39 @@ with tab2:
 
     if "골키퍼" not in f_pos:
         s1, s2, s3, s4, s5 = st.columns(5)
-        with s1: in_goals = st.number_input("득점 (Goals)", 0, 80, value=min(int(st.session_state["f_goals"]), 80), key=f"in_goals_box_{k_id}")
-        with s2: in_xg = st.number_input("기대 득점 (xG)", 0.0, 80.0, value=min(float(st.session_state["f_xg"]), 80.0), step=0.01, key=f"in_xg_box_{k_id}")
-        with s3: in_shots = st.number_input("총 슈팅 (Shots)", 0, 350, value=min(int(st.session_state["f_shots"]), 350), key=f"in_shots_box_{k_id}")
-        with s4: in_sot = st.number_input("유효 슈팅 (On Target)", 0, 200, value=min(int(st.session_state["f_sot"]), 200), key=f"in_sot_box_{k_id}")
-        with s5: in_pk_goals = st.number_input("PK 득점 (Penalty)", 0, 30, int(st.session_state.get("f_pk", 0)), key=f"in_pk_box_{k_id}")
+        with s1: in_goals = st.number_input("득점 (Goals)", 0, 80, value=max(0, min(int(st.session_state["f_goals"]), 80)), key=f"in_goals_box_{k_id}")
+        with s2: in_xg = st.number_input("기대 득점 (xG)", 0.0, 80.0, value=max(0.0, min(float(st.session_state["f_xg"]), 80.0)), step=0.01, key=f"in_xg_box_{k_id}")
+        with s3: in_shots = st.number_input("총 슈팅 (Shots)", 0, 350, value=max(0, min(int(st.session_state["f_shots"]), 350)), key=f"in_shots_box_{k_id}")
+        with s4: in_sot = st.number_input("유효 슈팅 (On Target)", 0, 200, value=max(0, min(int(st.session_state["f_sot"]), 200)), key=f"in_sot_box_{k_id}")
+        with s5: in_pk_goals = st.number_input("PK 득점 (Penalty)", 0, 30, value=max(0, min(int(st.session_state.get("f_pk", 0)), 30)), key=f"in_pk_box_{k_id}")
 
         st.session_state["f_goals"], st.session_state["f_xg"], st.session_state["f_shots"], st.session_state["f_sot"], st.session_state["f_pk"] = in_goals, in_xg, in_shots, in_sot, in_pk_goals
 
         p1, p2, p3, p4, p5 = st.columns(5)
-        with p1: in_assists = st.number_input("도움 (Assists)", 0, 60, value=min(int(st.session_state["f_assists"]), 60), key=f"in_assists_box_{k_id}")
-        with p2: in_xa = st.number_input("기대 도움 (xA)", 0.0, 60.0, value=min(float(st.session_state["f_xa"]), 60.0), step=0.01, key=f"in_xa_box_{k_id}")
-        with p3: in_chances = st.number_input("기회 창출 (Chances)", 0, 250, value=min(int(st.session_state["f_chances"]), 250), key=f"in_chances_box_{k_id}")
-        with p4: in_big_chances = st.number_input("빅 찬스 메이킹", 0, 80, value=int(st.session_state.get("f_big_chances", 2)), key=f"in_bc_box_{k_id}")
-        with p5: in_pass_pct = st.number_input("패스 성공률 (%)", 30.0, 100.0, value=float(st.session_state.get("f_pass_pct", 88.2)), step=0.1, key=f"in_pass_pct_box_{k_id}")
+        with p1: in_assists = st.number_input("도움 (Assists)", 0, 60, value=max(0, min(int(st.session_state["f_assists"]), 60)), key=f"in_assists_box_{k_id}")
+        with p2: in_xa = st.number_input("기대 도움 (xA)", 0.0, 60.0, value=max(0.0, min(float(st.session_state["f_xa"]), 60.0)), step=0.01, key=f"in_xa_box_{k_id}")
+        with p3: in_chances = st.number_input("기회 창출 (Chances)", 0, 250, value=max(0, min(int(st.session_state["f_chances"]), 250)), key=f"in_chances_box_{k_id}")
+        with p4: in_big_chances = st.number_input("빅 찬스 메이킹", 0, 80, value=max(0, min(int(st.session_state.get("f_big_chances", 2)), 80)), key=f"in_bc_box_{k_id}")
+        with p5: in_pass_pct = st.number_input("패스 성공률 (%)", 30.0, 100.0, value=max(30.0, min(100.0, float(st.session_state.get("f_pass_pct", 88.2)))), step=0.1, key=f"in_pass_pct_box_{k_id}")
 
         st.session_state["f_assists"], st.session_state["f_xa"], st.session_state["f_chances"], st.session_state["f_big_chances"], st.session_state["f_pass_pct"] = in_assists, in_xa, in_chances, in_big_chances, in_pass_pct
 
         d1, d2, d3, d4, d5 = st.columns(5)
-        with d1: in_dribbles = st.number_input("성공한 드리블", 0, 250, value=min(int(st.session_state["f_dribbles"]), 250), key=f"in_dribbles_box_{k_id}")
-        with d2: in_touches_box = st.number_input("박스 안 터치", 0, 600, value=min(int(st.session_state["f_touches_box"]), 600), key=f"in_touches_box_{k_id}")
-        with d3: in_duels_pct = st.number_input("지상 경합 승률 (%)", 20.0, 100.0, value=float(st.session_state.get("f_duels_pct", 62.4)), step=0.1, key=f"in_duels_box_{k_id}")
-        with d4: in_aerial_pct = st.number_input("공중볼 승률 (%)", 20.0, 100.0, value=float(st.session_state.get("f_aerial_pct", 65.8)), step=0.1, key=f"in_aerial_box_{k_id}")
-        with d5: in_tackles = st.number_input("태클 성공 / 수비적 행동", 0, 1500, value=min(int(st.session_state["f_tackles"]), 1500), key=f"in_tackles_box_{k_id}")
+        with d1: in_dribbles = st.number_input("성공한 드리블", 0, 250, value=max(0, min(int(st.session_state["f_dribbles"]), 250)), key=f"in_dribbles_box_{k_id}")
+        with d2: in_touches_box = st.number_input("박스 안 터치", 0, 600, value=max(0, min(int(st.session_state["f_touches_box"]), 600)), key=f"in_touches_box_{k_id}")
+        with d3: in_duels_pct = st.number_input("지상 경합 승률 (%)", 20.0, 100.0, value=max(20.0, min(100.0, float(st.session_state.get("f_duels_pct", 62.4)))), step=0.1, key=f"in_duels_box_{k_id}")
+        with d4: in_aerial_pct = st.number_input("공중볼 승률 (%)", 20.0, 100.0, value=max(20.0, min(100.0, float(st.session_state.get("f_aerial_pct", 65.8)))), step=0.1, key=f"in_aerial_box_{k_id}")
+        with d5: in_tackles = st.number_input("태클 성공 / 수비적 행동", 0, 1500, value=max(0, min(int(st.session_state["f_tackles"]), 1500)), key=f"in_tackles_box_{k_id}")
 
         st.session_state["f_dribbles"], st.session_state["f_touches_box"], st.session_state["f_tackles"], st.session_state["f_duels_pct"], st.session_state["f_aerial_pct"] = in_dribbles, in_touches_box, in_tackles, in_duels_pct, in_aerial_pct
     else:
         gk1, gk2, gk3, gk4, gk5, gk6 = st.columns(6)
-        with gk1: in_gk_saves = st.number_input("선방", 0, 300, value=int(st.session_state["f_gk_saves"]), key=f"in_gk_saves_box_{k_id}")
-        with gk2: in_gk_conceded = st.number_input("실점 수", 0, 150, value=int(st.session_state["f_gk_conceded"]), key=f"in_gk_conceded_box_{k_id}")
-        with gk3: in_gk_prevented = st.number_input("득점 차단", -30.0, 40.0, value=float(st.session_state["f_gk_prevented"]), step=0.01, key=f"in_gk_prevented_box_{k_id}")
-        with gk4: in_gk_cs = st.number_input("클린 시트", 0, 45, value=int(st.session_state["f_gk_cs"]), key=f"in_gk_cs_box_{k_id}")
-        with gk5: in_gk_errors = st.number_input("골 실수", 0, 20, value=int(st.session_state["f_gk_errors"]), key=f"in_gk_errors_box_{k_id}")
-        with gk6: in_gk_claims = st.number_input("공중볼 잡기", 0, 120, value=int(st.session_state["f_gk_claims"]), key=f"in_gk_claims_box_{k_id}")
+        with gk1: in_gk_saves = st.number_input("선방", 0, 300, value=max(0, min(int(st.session_state["f_gk_saves"]), 300)), key=f"in_gk_saves_box_{k_id}")
+        with gk2: in_gk_conceded = st.number_input("실점 수", 0, 150, value=max(0, min(int(st.session_state["f_gk_conceded"]), 150)), key=f"in_gk_conceded_box_{k_id}")
+        with gk3: in_gk_prevented = st.number_input("득점 차단", -30.0, 40.0, value=max(-30.0, min(40.0, float(st.session_state["f_gk_prevented"]))), step=0.01, key=f"in_gk_prevented_box_{k_id}")
+        with gk4: in_gk_cs = st.number_input("클린 시트", 0, 45, value=max(0, min(int(st.session_state["f_gk_cs"]), 45)), key=f"in_gk_cs_box_{k_id}")
+        with gk5: in_gk_errors = st.number_input("골 실수", 0, 20, value=max(0, min(int(st.session_state["f_gk_errors"]), 20)), key=f"in_gk_errors_box_{k_id}")
+        with gk6: in_gk_claims = st.number_input("공중볼 잡기", 0, 120, value=max(0, min(int(st.session_state["f_gk_claims"]), 120)), key=f"in_gk_claims_box_{k_id}")
 
         st.session_state["f_gk_saves"], st.session_state["f_gk_conceded"], st.session_state["f_gk_prevented"], st.session_state["f_gk_cs"], st.session_state["f_gk_errors"], st.session_state["f_gk_claims"] = in_gk_saves, in_gk_conceded, in_gk_prevented, in_gk_cs, in_gk_errors, in_gk_claims
         in_goals = in_shots = in_sot = in_assists = in_chances = in_dribbles = in_touches_box = in_tackles = 0
@@ -2226,6 +2337,9 @@ with tab2:
         </div>
         """
         render_copyable_infographic(gk_board_html, filename=f"gk_projection_{display_name}", height=360)
+        # ==============================================================================
+# [PART 2-B] TAB 3 (유사 사례 Comps) · TAB 4 (사후 검증)
+# ==============================================================================
 
 # ================= TAB 3: 과거 유사 이적 사례 비교 (m + 억·만 동시 표기 탑재) =================
 with tab3:
