@@ -1,5 +1,5 @@
 # ==============================================================================
-# [PART 1-A] 기본 설정 · 로고/SVG 엔진 · 밸런스 패치 · 실시간 AI 모델 자동 조회·탐색(429 폴백)
+# [PART 1-A] 기본 설정 · 로고/SVG 엔진 · 밸런스 패치 · AI 스샷(TM/나이 포함) & 근거 리포트 엔진
 # ==============================================================================
 import streamlit as st
 import streamlit.components.v1 as components
@@ -488,7 +488,7 @@ def render_copyable_infographic(card_inner_html, filename="scouting_infographic"
         </script></body></html>"""
     components.html(full_doc, height=height, scrolling=True)
 
-# ================= [AI 자동화 엔진] 구글 서버 실시간 모델 목록 조회 · 병렬 테스트 · 429 자동 폴백 =================
+# ================= [AI 자동화 엔진] 실시간 모델 탐색 · 스샷 TM/나이 추출 · 근거 리포트 =================
 DEFAULT_GEMINI_API_KEY = ""  # 로컬 전용 자동 키 입력칸 (Streamlit Cloud 배포 시 비워두고 Secrets 사용)
 
 FALLBACK_MODEL_CANDIDATES = [
@@ -572,8 +572,8 @@ def call_gemini_with_fallback(api_key, parts, use_search=False, preferred_model=
     base_order = working_list if working_list else FALLBACK_MODEL_CANDIDATES
     models_to_try = ([preferred_model] if preferred_model else []) + [m for m in base_order if m != preferred_model]
     last_err = ""
+    st.session_state["last_grounding_sources"] = []
 
-    # 1차 시도: 요청된 모드(실시간 검색 포함 시 검색 ON) / 2차 시도: 검색 429/400 차단 시 일반 지식 모드 자동 전환
     search_modes = [True, False] if use_search else [False]
     for search_flag in search_modes:
         for m_name in models_to_try:
@@ -587,11 +587,20 @@ def call_gemini_with_fallback(api_key, parts, use_search=False, preferred_model=
                     time.sleep(2.0)
                     r = requests.post(url, headers=headers, json=payload, timeout=45)
                 if r.status_code == 200:
-                    cands = r.json().get("candidates", [])
+                    rj = r.json()
+                    cands = rj.get("candidates", [])
                     if cands:
                         txt = "".join([p.get("text", "") for p in cands[0].get("content", {}).get("parts", [])])
+                        # 구글 실시간 검색 출처(Grounding Metadata) 수집
+                        gm = cands[0].get("groundingMetadata", {})
+                        srcs = []
+                        for ch in gm.get("groundingChunks", []):
+                            web_info = ch.get("web", {})
+                            if web_info.get("uri"):
+                                srcs.append({"title": web_info.get("title", "웹 출처"), "uri": web_info.get("uri")})
+                        st.session_state["last_grounding_sources"] = srcs[:6]
                         if txt.strip():
-                            mode_tag = m_name if (not use_search or search_flag) else f"{m_name} (일반모드)"
+                            mode_tag = f"{m_name} (실시간 웹검색)" if (use_search and search_flag) else (f"{m_name} (내장지식 폴백)" if use_search else m_name)
                             return txt, mode_tag, None
                 last_err = f"{m_name} (HTTP {r.status_code})"
             except Exception as e:
@@ -600,16 +609,18 @@ def call_gemini_with_fallback(api_key, parts, use_search=False, preferred_model=
 
 def gemini_extract_roster_from_image(api_key, img_bytes, mime_type, preferred_model=""):
     b64_data = base64.b64encode(img_bytes).decode("utf-8")
-    prompt = """이 축구 이적시장(영입/방출) 스크린샷에서 모든 선수 명단을 추출해 JSON 배열로만 출력해줘. 마크다운이나 설명 없이 오직 JSON 배열만 출력해.
+    prompt = """이 축구 이적시장(Transfermarkt 영입/방출) 스크린샷에서 모든 선수 명단을 추출해 JSON 배열로만 출력해줘. 마크다운이나 설명 없이 오직 JSON 배열만 출력해.
 규칙:
-- name: 선수 영문 정식 이름 (예: "Bruno Guimarães", "Ezri Konsa")
-- trade_type: 영입이면 "IN", 방출이면 "OUT"
-- from_team: 원소속팀 짧은 한글명, 띄어쓰기 없이 (예: "뉴캐슬", "아스톤빌라", "아스널")
+- name: 선수 영문 정식 이름 (예: "Christos Tzolis", "Bruno Guimarães")
+- age: 표에 적힌 나이 (정수, 예: 24)
+- trade_type: In(영입) 표에 있으면 "IN", Out(방출) 표에 있으면 "OUT"
+- from_team: 원소속팀 짧은 한글명, 띄어쓰기 없이 (예: "클럽브뤼헤", "뉴캐슬", "아스톤빌라", "아스널")
 - to_team: 이적팀 짧은 한글명, 띄어쓰기 없이 (예: "아스널", "맨시티", "리버풀")
-- fee: 실제 이적료 (만 유로 단위 정수. 예: €59.6m -> 5960, €70m -> 7000, FA/임대/미표기 -> 0)
+- tm: 표의 'Market value' 열에 적힌 시장가치 (만 유로 단위 정수. 예: €40.00m -> 4000, €70.00m -> 7000, €300k -> 30, 미표기 -> 0)
+- fee: 표의 'Fee' 열에 적힌 실제 이적료 (만 유로 단위 정수. 예: €40.00m -> 4000, €59.60m -> 5960, free transfer / End of loan / loan transfer -> 0)
 - transfer_type: "일반 완전 이적", "단순 1년 임대", "임대 후 의무 영입", "임대 후 선택 영입", "FA 자유계약 영입", "비공개 이적" 중 하나
 출력 예시:
-[{"name":"Ezri Konsa","trade_type":"IN","from_team":"아스톤빌라","to_team":"아스널","fee":5960,"transfer_type":"일반 완전 이적"}]"""
+[{"name":"Christos Tzolis","age":24,"trade_type":"IN","from_team":"클럽브뤼헤","to_team":"아스널","tm":4000,"fee":4000,"transfer_type":"일반 완전 이적"}]"""
     parts = [{"text": prompt}, {"inline_data": {"mime_type": mime_type, "data": b64_data}}]
     txt, used_m, err = call_gemini_with_fallback(api_key, parts, use_search=False, preferred_model=preferred_model)
     if err: return [], used_m, err
@@ -620,20 +631,29 @@ def gemini_extract_roster_from_image(api_key, img_bytes, mime_type, preferred_mo
         return [], used_m, f"JSON 파싱 오류: {e}"
 
 def gemini_search_player_stats(api_key, p_info, preferred_model=""):
-    prompt = f"""축구 선수 '{p_info.get('name')}' (원소속팀: {p_info.get('from_team')}, 이적팀: {p_info.get('to_team')}, 이적료: {p_info.get('fee')}만 유로, 구분: {p_info.get('trade_type')})의 최신 Transfermarkt 및 직전 시즌 FotMob 리그 기록을 웹 검색해서 아래 JSON 형식으로만 출력해줘.
+    tm_from_shot = int(float(p_info.get("tm", 0) or 0))
+    age_from_shot = int(float(p_info.get("age", 0) or 0))
+    tm_rule = f"스샷에 명시된 이적 당시 TM 시장가치 {tm_from_shot}을 그대로 사용" if tm_from_shot > 0 else "Transfermarkt 최신 시장가치 (만 유로 정수, 예: €40m -> 4000)"
+    age_rule = f"스샷에 명시된 나이 {age_from_shot}을 그대로 사용" if age_from_shot > 0 else "만 나이 정수"
+    prompt = f"""축구 선수 '{p_info.get('name')}' (원소속팀: {p_info.get('from_team')}, 이적팀: {p_info.get('to_team')}, 스샷 TM시장가치: {tm_from_shot}만€, 이적료: {p_info.get('fee')}만€, 구분: {p_info.get('trade_type')})의 최신 Transfermarkt 및 직전 시즌 FotMob 리그 기록을 웹 검색해서 아래 JSON 형식으로만 출력해줘.
 규칙:
-1. name: 영문 정식 표기 / nat: 한글 국적 (예: "브라질", "잉글랜드") / from_team, to_team: 띄어쓰기 없는 짧은 한글 구단명
-2. tm: Transfermarkt 시장가치 (만 유로 정수, 예: €45m -> 4500) / fee: {p_info.get('fee')} (만 유로 정수) / wage: 무조건 0
+1. name: 영문 정식 표기 / nat: 한글 국적 (예: "그리스", "브라질", "잉글랜드") / from_team, to_team: 띄어쓰기 없는 짧은 한글 구단명
+2. age: {age_rule} / tm: {tm_rule} / fee: {p_info.get('fee')} (만 유로 정수) / wage: 무조건 0
 3. pos: 반드시 ["ST/CF", "WG/CAM", "CM/CDM", "RB/LB/WB", "CB", "GK"] 중 하나
 4. sub_pos: 보조 포지션이 있으면 ["ST", "LW", "RW", "CAM", "CM", "CDM", "LB/LWB", "RB/RWB", "CB", "GK"] 중 해당 항목 배열, 없으면 []
-5. from_league, to_league: 한글 리그명 (예: "잉글랜드 프리미어리그", "스페인 라리가", "독일 분데스리가", "이탈리아 세리에 A", "프랑스 리그 1")
+5. from_league, to_league: 한글 리그명 (예: "잉글랜드 프리미어리그", "벨기에 주필러 프로 리그", "스페인 라리가", "독일 분데스리가", "이탈리아 세리에 A", "프랑스 리그 1")
 6. buying_tier: 영입 구단 규모 ("Tier 1", "Tier 2", "Tier 3", "Tier 4", "Tier 5" 중 하나)
 7. contract: 잔여 계약 ("6개월 이하", "1년 남음", "2년 남음", "3년 남음", "4년 이상" 중 하나)
 8. reg_status: 잉글랜드 국적의 EPL 이적이면 "홈그로운", 아니면 "일반"
 9. tackles: 수비수/미드필더는 FotMob '수비적 행동(Defensive Actions)' 총합 우선, 확인 불가 시 태클 성공 수
 10. 확인되지 않는 세부 스탯(chances 등)은 억지로 지어내지 말고 0으로 기입
+11. evidence: 아래 4가지를 한국어 줄바꿈(\\n)으로 간결하게 정리한 검수 리포트 문자열:
+    - 📅 참고 시즌 및 소속: (예: 25/26 벨기에 주필러 리그 클럽브뤼헤 기준)
+    - 📊 주요 스탯·가치 근거: (출전/골/도움/xG/평점 및 TM 시장가치 확인 근거)
+    - ⚙️ 가중치 판단 근거: (영입 구단 티어, 잔여 계약, 포지션·서브포지션 선택 이유)
+    - ⚠️ 미확인/보완 필요 항목: (웹에서 못 찾아 0으로 둔 항목이나 추정치 안내)
 JSON 키 목록:
-{{"name":"","nat":"","age":25,"from_team":"","to_team":"","from_league":"","to_league":"","buying_tier":"Tier 2","contract":"2년 남음","pos":"CM/CDM","sub_pos":[],"reg_status":"일반","tm":4500,"fee":5000,"wage":0,"matches":30,"starts":28,"mins":2500,"rating":7.15,"goals":5,"xg":4.5,"assists":4,"xa":3.8,"shots":35,"sot":15,"chances":0,"big_chances":3,"pk":0,"dribbles":15,"touches_box":40,"tackles":180,"pass_pct":86.0,"duels_pct":58.0,"aerial_pct":55.0,"gk_saves":0,"gk_conceded":0,"gk_prevented":0.0,"gk_cs":0,"gk_errors":0,"gk_claims":0}}"""
+{{"name":"","nat":"","age":25,"from_team":"","to_team":"","from_league":"","to_league":"","buying_tier":"Tier 2","contract":"2년 남음","pos":"CM/CDM","sub_pos":[],"reg_status":"일반","tm":4500,"fee":5000,"wage":0,"matches":30,"starts":28,"mins":2500,"rating":7.15,"goals":5,"xg":4.5,"assists":4,"xa":3.8,"shots":35,"sot":15,"chances":0,"big_chances":3,"pk":0,"dribbles":15,"touches_box":40,"tackles":180,"pass_pct":86.0,"duels_pct":58.0,"aerial_pct":55.0,"gk_saves":0,"gk_conceded":0,"gk_prevented":0.0,"gk_cs":0,"gk_errors":0,"gk_claims":0,"evidence":""}}"""
     txt, used_m, err = call_gemini_with_fallback(api_key, [{"text": prompt}], use_search=True, preferred_model=preferred_model)
     if err: return {}, used_m, err
     try:
@@ -646,6 +666,10 @@ if "extracted_roster" not in st.session_state:
     st.session_state["extracted_roster"] = []
 if "working_gemini_models" not in st.session_state:
     st.session_state["working_gemini_models"] = []
+if "last_ai_evidence" not in st.session_state:
+    st.session_state["last_ai_evidence"] = None
+if "last_grounding_sources" not in st.session_state:
+    st.session_state["last_grounding_sources"] = []
 
 with st.sidebar:
     st.markdown("### 🤖 제미나이 AI 자동화 설정")
