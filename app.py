@@ -1,5 +1,5 @@
 # ==============================================================================
-# [PART 1-A] 기본 설정 · 로고/SVG 엔진 · 밸런스 패치 · AI 스샷(TM & FotMob) 엔진 · 8탭 구성
+# [PART 1-A] 기본 설정 · 로고/SVG 엔진 · 15대 가중치 밸런스 · AI 스샷(TM & FotMob) 엔진
 # ==============================================================================
 import streamlit as st
 import streamlit.components.v1 as components
@@ -17,7 +17,7 @@ import plotly.graph_objects as go
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 
-st.set_page_config(page_title="축구 이적시장 12대 가중치 분석 & FotMob 프로젝션 Pro", page_icon="⚽", layout="wide")
+st.set_page_config(page_title="축구 이적시장 15대 가중치 분석 & FotMob 프로젝션 Pro", page_icon="⚽", layout="wide")
 
 GOOGLE_SHEET_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbwmxL1KAuMav1KpXsRQpsa-p18i_-nkWVG-4MkTR7c6jI7FRqNvUaTLSuC7lGFivYvD/exec"
 SPREADSHEET_ID = "16CeAQp1-xqc-mhtvlP0vLlQu5k1pg8DW5A-m29WCFdw"
@@ -125,19 +125,21 @@ def url_to_base64_img(img_url):
         except Exception: continue
     return f"https://wsrv.nl/?url={candidate_urls[0]}&output=png"
 
+def extract_tag_from_notes(notes_str, tag_key):
+    if not isinstance(notes_str, str): return ""
+    m = re.search(rf"\|\|{re.escape(tag_key)}:(.*?)\|\|", notes_str)
+    return m.group(1).strip() if m else ""
+
 def extract_logos_from_notes(notes_str):
-    if not isinstance(notes_str, str): return "", ""
-    m_from, m_to = re.search(r"\|\|LOGO_FROM:(.*?)\|\|", notes_str), re.search(r"\|\|LOGO_TO:(.*?)\|\|", notes_str)
-    return (m_from.group(1).strip() if m_from else ""), (m_to.group(1).strip() if m_to else "")
+    return extract_tag_from_notes(notes_str, "LOGO_FROM"), extract_tag_from_notes(notes_str, "LOGO_TO")
 
 def extract_subpos_from_notes(notes_str):
-    if not isinstance(notes_str, str): return []
-    m_sub = re.search(r"\|\|SUBPOS:(.*?)\|\|", notes_str)
-    return [x.strip() for x in m_sub.group(1).split(",") if x.strip()] if (m_sub and m_sub.group(1).strip()) else []
+    raw_sub = extract_tag_from_notes(notes_str, "SUBPOS")
+    return [x.strip() for x in raw_sub.split(",") if x.strip()] if raw_sub else []
 
 def clean_notes_display(notes_str):
     if not isinstance(notes_str, str): return ""
-    cleaned = re.sub(r"\|\|LOGO_FROM:.*?\|\||\|\|LOGO_TO:.*?\|\||\|\|SUBPOS:.*?\|\|", "", notes_str)
+    cleaned = re.sub(r"\|\|(?:LOGO_FROM|LOGO_TO|SUBPOS|SELLER|FOOT|MULTI):.*?\|\|", "", notes_str)
     cleaned = re.sub(r"\[(?:영입|방출)\|[^\]]*\]\s*계약:[^\|]*", "", cleaned)
     cleaned = re.sub(r"\|\s*GK\[[^\]]*\]", "", cleaned)
     cleaned = re.sub(r"\s*\|\s*\|\s*", " | ", cleaned)
@@ -241,7 +243,8 @@ def generate_fm_scouting_features(
     main_pos, age, rating, goals, xg, assists, xa, shots, sot, chances, big_chances,
     dribbles, box_touches, tackles, pass_pct, duels_pct, aerial_pct, pk_goals,
     gk_saves, gk_conceded, gk_prev, gk_cs, gk_errors, gk_claims,
-    matches, starts, mins, overpay_pct, stage_str, inj_str, reg_str, vers_str, contract_str, urg_str, league_w
+    matches, starts, mins, overpay_pct, stage_str, inj_str, reg_str, vers_str, contract_str, urg_str, league_w,
+    seller_str="", foot_str="", multi_str=""
 ):
     p90 = max(1.0, mins / 90.0)
     p90_g, p90_xg, p90_xa, p90_xg_xa = goals / p90, xg / p90, xa / p90, (xg + xa) / p90
@@ -303,6 +306,8 @@ def generate_fm_scouting_features(
         elif duels_pct >= 64.0 and pass_pct >= 87.0: traits.append("🛡️ 빠른 커버 플레이와 침착한 라인 컨트롤을 겸비한 커맨더형 센터백")
         if aerial_pct >= 68.0 and goals >= 2: traits.append("🗼 공격 세트피스(코너킥) 상황에서 위협적인 헤더 타겟")
 
+    if "양발" in foot_str: traits.append("⚡ 좌우 가리지 않는 양발 사용으로 전술적 예측 불가능성 극대화")
+    elif "왼발" in foot_str and (is_cb or is_fb or is_wg_cam): traits.append("🦶 시장 희소성이 높은 왼발잡이 빌드업/측면 옵션 보유")
     if "만능" in vers_str: traits.append("🔄 경기 중 전술 변화에 맞춰 3개 이상 포지션 스위칭 가능")
     elif "듀얼" in vers_str: traits.append("🔄 주 포지션과 서브 포지션을 오가는 멀티 롤 소화")
     if pk_goals >= 3: traits.append(f"🎯 팀 내 전담 페널티킥(PK) 키커 수행 ({pk_goals}골 성공)")
@@ -338,6 +343,10 @@ def generate_fm_scouting_features(
         if big_chances >= 8 or (p90_chances >= 1.6): pros.append(f"동료에게 결정적 1대1 찬스를 열어주는 기회 창출 능력 (기회창출 {chances}회 · 빅찬스 {big_chances}회)")
         if p90_drib >= 1.5: pros.append(f"밀집 수비를 균열내는 개인 전술 및 드리블 돌파력 (성공 {dribbles}회)")
 
+    if "3시즌" in multi_str: pros.append("3시즌 이상 꾸준한 주전 활약으로 기복·반짝 리스크가 검증된 안정 자원")
+    if "양발" in foot_str: pros.append("양발잡이 특성으로 어느 방향 전환과 슈팅·패스 각도에도 강점 보유")
+    elif "왼발" in foot_str and (is_cb or is_fb or is_wg_cam): pros.append("시장 희소성이 높은 왼발잡이 포지션 프리미엄 보유")
+    if "급매" in seller_str or "전력 외" in seller_str: pros.append("원소속팀의 매각 압박 상황을 활용해 협상 우위를 점한 전략적 딜")
     if start_ratio >= 85.0 and mins >= 2300: pros.append(f"직전 소속팀에서 검증된 붙박이 주전 신뢰도 및 풀타임 체력 ({mins:,}분 · 선발률 {start_ratio:.0f}%)")
     elif "철강왕" in inj_str: pros.append("직전 1년간 부상 공백이 거의 없는 뛰어난 메디컬 내구성 (철강왕)")
     if overpay_pct <= -8.0: pros.append(f"모델 산출 적정가 대비 매우 유리한 조건에 타결된 가성비 딜 ({overpay_pct:.1f}%)")
@@ -351,6 +360,9 @@ def generate_fm_scouting_features(
     cons = []
     if overpay_pct >= 20.0: cons.append(f"적정 가치 대비 과도한 오버페이 지출로 인한 재정적 부담 (+{overpay_pct:.1f}%)")
     elif overpay_pct >= 10.0: cons.append(f"셀링 클럽의 협상 우위로 인해 적정가 대비 다소 높은 프리미엄 지불 (+{overpay_pct:.1f}%)")
+    if "원시즌 원더" in multi_str: cons.append("커리어 첫 풀시즌 돌파 단계로 '원시즌 원더(반짝 폼)' 지속 가능성 검증 필요")
+    elif "표본 부족" in multi_str: cons.append("1군 풀시즌 누적 표본이 적어 주전 지속력 및 기복 관리 필요")
+    if "라이벌" in seller_str: cons.append("같은 리그 직접 경쟁 구단 간 이적으로 인한 라이벌 택스(협상 프리미엄) 부담")
     if "장기 부상" in inj_str: cons.append("직전 1년 내 장기 부상 이력이 존재하여 철저한 메디컬 및 출전 시간 관리가 필수적임")
     elif "잔부상" in inj_str: cons.append("직전 시즌 간헐적인 근육/잔부상 결장 패턴이 있어 로테이션 백업 대비 필요")
     if age >= 31: cons.append(f"에이징 커브 하락세 진입 구간으로 계약 만료 시 이적료 회수(리세일)가 사실상 어려움 (만 {age}세)")
@@ -461,7 +473,7 @@ def render_copyable_infographic(card_inner_html, filename="scouting_infographic"
             <button id="copyBtn" class="btn-copy-img" onclick="copyBoardAsImage()">📸 블로그 / 카페용 초고화질 인포그래픽 이미지 한 번에 복사하기 (클릭 후 Ctrl+V 붙여넣기)</button>
             <button class="btn-save-img" onclick="downloadBoardAsPNG()">💾 고해상도 PNG 저장</button>
         </div>
-        <div id="capture-board">{card_inner_html}<div class="brand-footer"><span>⚽ PRO FOOTBALL SCOUTING & VALUATION ANALYTICS (V9 ULTRA EDITION)</span><span>DATA SOURCE: TRANSFERMARKT · FOTMOB · 12-FACTOR PROPRIETARY MODEL</span></div></div>
+        <div id="capture-board">{card_inner_html}<div class="brand-footer"><span>⚽ PRO FOOTBALL SCOUTING & VALUATION ANALYTICS (V9 ULTRA EDITION)</span><span>DATA SOURCE: TRANSFERMARKT · FOTMOB · 15-FACTOR PROPRIETARY MODEL</span></div></div>
         <script>
         async function copyBoardAsImage() {{
             const btn = document.getElementById('copyBtn'); const origText = btn.innerHTML;
@@ -643,8 +655,8 @@ def gemini_search_player_stats(api_key, p_info, preferred_model="", target_seaso
     age_from_shot = int(float(p_info.get("age", 0) or 0))
     tm_rule = f"스샷에 명시된 이적 당시 TM 시장가치 {tm_from_shot}을 그대로 사용" if tm_from_shot > 0 else "Transfermarkt 최신 시장가치 (만 유로 정수, 예: €40m -> 4000)"
     age_rule = f"스샷에 명시된 나이 {age_from_shot}을 그대로 사용" if age_from_shot > 0 else "만 나이 정수"
-    prompt = f"""축구 선수 '{p_info.get('name')}' (원소속팀: {p_info.get('from_team')}, 이적팀: {p_info.get('to_team')}, 스샷 TM시장가치: {tm_from_shot}만€, 이적료: {p_info.get('fee')}만€, 구분: {p_info.get('trade_type')})의 **반드시 '{target_season}' 정규리그 FotMob/Transfermarkt 기록만** 웹 검색해서 아래 JSON 형식으로만 출력해줘.
-⚠️ 매우 중요: 반드시 '{target_season}' 기록만 사용해야 하며, 그 이전 시즌(예: 2023/24 등) 기록을 절대 섞거나 대신 넣지 마. '{target_season}' 세부 스탯이 확인되지 않으면 0으로 두고 evidence에 미확인이라고 명시해.
+    prompt = f"""축구 선수 '{p_info.get('name')}' (원소속팀: {p_info.get('from_team')}, 이적팀: {p_info.get('to_team')}, 스샷 TM시장가치: {tm_from_shot}만€, 이적료: {p_info.get('fee')}만€, 구분: {p_info.get('trade_type')})의 **반드시 '{target_season}' 정규리그 기록 및 최근 3시즌 커리어·주발·이적 배경**을 웹 검색해서 아래 JSON 형식으로만 출력해줘.
+⚠️ 매우 중요: 시즌 스탯은 반드시 '{target_season}' 기록만 사용하며, 확인되지 않은 세부 스탯은 억지로 지어내지 말고 0으로 기입해.
 규칙:
 1. name: 영문 정식 표기 / nat: 한글 국적 (예: "그리스", "브라질", "잉글랜드") / from_team, to_team: 띄어쓰기 없는 짧은 한글 구단명
 2. age: {age_rule} / tm: {tm_rule} / fee: {p_info.get('fee')} (만 유로 정수) / wage: 무조건 0
@@ -654,15 +666,17 @@ def gemini_search_player_stats(api_key, p_info, preferred_model="", target_seaso
 6. buying_tier: 영입 구단 규모 ("Tier 1", "Tier 2", "Tier 3", "Tier 4", "Tier 5" 중 하나)
 7. contract: 잔여 계약 ("6개월 이하", "1년 남음", "2년 남음", "3년 남음", "4년 이상" 중 하나)
 8. reg_status: 잉글랜드 국적의 EPL 이적이면 "홈그로운", 아니면 "일반"
-9. tackles: 수비수/미드필더는 FotMob '수비적 행동(Defensive Actions)' 총합 우선, 확인 불가 시 태클 성공 수
-10. 확인되지 않는 세부 스탯(chances 등)은 억지로 지어내지 말고 0으로 기입
-11. evidence: 아래 4가지를 한국어 줄바꿈(\\n)으로 간결하게 정리한 검수 리포트 문자열:
-    - 📅 참고 시즌 및 소속: ({target_season} 정규리그 소속팀/리그 명시)
-    - 📊 주요 스탯·가치 근거: (출전/골/도움/xG/평점 및 TM 시장가치 확인 근거)
-    - ⚙️ 가중치 판단 근거: (영입 구단 티어, 잔여 계약, 포지션·서브포지션 선택 이유)
-    - ⚠️ 미확인/보완 필요 항목: (웹에서 못 찾아 0으로 둔 항목이나 추정치 안내)
+9. foot: 주발 ("오른발", "왼발", "양발" 중 하나 — Transfermarkt 기준 정확히 확인)
+10. seller_context: 파는 구단 사정 ("라이벌 할증", "일반 협상", "전력 외", "강등/재정 급매" 중 하나 — 같은 리그 상위권 직접 경쟁팀 간 이적이면 "라이벌 할증", 강등/PSR 급매면 "강등/재정 급매", 전력 외/이적요청이면 "전력 외", 그 외 "일반 협상")
+11. multi_season: 최근 3시즌 1군 주전 검증도 ("3시즌+ 연속 검증", "2시즌 연속 검증", "원시즌 원더 주의", "표본 부족" 중 하나 — 최근 3시즌 연속 주전 활약이면 "3시즌+ 연속 검증", 2시즌이면 "2시즌 연속 검증", 직전 시즌에 처음 1군 주전 돌파했으면 "원시즌 원더 주의", 유망주/출전 부족이면 "표본 부족")
+12. tackles: 수비수/미드필더는 FotMob '수비적 행동(Defensive Actions)' 총합 우선, 확인 불가 시 태클 성공 수
+13. evidence: 아래 4가지를 한국어 줄바꿈(\\n)으로 간결하게 정리한 검수 리포트 문자열:
+    - 📅 참고 시즌 및 3시즌 검증: ({target_season} 소속 및 최근 3시즌 출전 흐름 근거)
+    - 📊 주요 스탯·가치·주발 근거: (출전/골/도움/평점, TM 가치, 주발 확인 근거)
+    - ⚙️ 협상·가중치 판단 근거: (파는 구단 사정/라이벌 여부, 구단 티어, 잔여 계약, 포지션 선택 이유)
+    - ⚠️ 미확인/보완 필요 항목: (웹에서 못 찾아 0으로 둔 항목이나 2번 탭 FotMob 스샷 보완 권장 안내)
 JSON 키 목록:
-{{"name":"","nat":"","age":25,"from_team":"","to_team":"","from_league":"","to_league":"","buying_tier":"Tier 2","contract":"2년 남음","pos":"CM/CDM","sub_pos":[],"reg_status":"일반","tm":4500,"fee":5000,"wage":0,"matches":30,"starts":28,"mins":2500,"rating":7.15,"goals":5,"xg":4.5,"assists":4,"xa":3.8,"shots":35,"sot":15,"chances":0,"big_chances":3,"pk":0,"dribbles":15,"touches_box":40,"tackles":180,"pass_pct":86.0,"duels_pct":58.0,"aerial_pct":55.0,"gk_saves":0,"gk_conceded":0,"gk_prevented":0.0,"gk_cs":0,"gk_errors":0,"gk_claims":0,"evidence":""}}"""
+{{"name":"","nat":"","age":25,"from_team":"","to_team":"","from_league":"","to_league":"","buying_tier":"Tier 2","contract":"2년 남음","pos":"CM/CDM","sub_pos":[],"reg_status":"일반","foot":"오른발","seller_context":"일반 협상","multi_season":"2시즌 연속 검증","tm":4500,"fee":5000,"wage":0,"matches":30,"starts":28,"mins":2500,"rating":7.15,"goals":5,"xg":4.5,"assists":4,"xa":3.8,"shots":35,"sot":15,"chances":0,"big_chances":3,"pk":0,"dribbles":15,"touches_box":40,"tackles":180,"pass_pct":86.0,"duels_pct":58.0,"aerial_pct":55.0,"gk_saves":0,"gk_conceded":0,"gk_prevented":0.0,"gk_cs":0,"gk_errors":0,"gk_claims":0,"evidence":""}}"""
     txt, used_m, err = call_gemini_with_fallback(api_key, [{"text": prompt}], use_search=True, preferred_model=preferred_model)
     if err: return {}, used_m, err
     try:
@@ -786,7 +800,7 @@ with st.sidebar:
         eur_man_from_krw = int(round((conv_krw_eok * 100000000.0) / (rate_krw * 10000.0)))
         st.info(f"➔ **{fmt_tm_kor(eur_man_from_krw)}**")
 
-st.title("⚽ 프로페셔널 축구 이적시장 12대 가중치 분석 & 스카우팅 데이터룸")
+st.title("⚽ 프로페셔널 축구 이적시장 15대 가중치 분석 & 스카우팅 데이터룸")
 
 LEAGUE_WEIGHTS = {
     "잉글랜드 프리미어리그 (EPL 1부)": 1.00, "스페인 라리가 (La Liga 1부)": 0.92, "독일 분데스리가 (Bundesliga 1부)": 0.91,
@@ -860,6 +874,36 @@ URGENCY_WEIGHTS = {
     "⚖️ 일반 보강 / 뎁스 자원 (기준)": 1.00, "🔥 최우선 보강 타겟 (선발진 명확한 취약, +4%)": 1.04, "🚨 비상사태 / 대체불가 타겟 (핵심이탈·패닉바이, +8%)": 1.08
 }
 
+# [신규 13~15대 가중치] 파는 구단 사정(라이벌/급매) · 주발 희소성 · 멀티 시즌 검증도
+SELLER_CONTEXT_WEIGHTS = {
+    "⚖️ 일반 협상 / 정상 매각 (기준)": 1.00,
+    "⚔️ 같은 리그 직접 경쟁 라이벌 할증 (+10%)": 1.10,
+    "📉 감독 구상 외 / 이적 요청·태업 (-8%)": 0.92,
+    "🚨 소속팀 강등 / PSR·재정 압박 급매 (-15%)": 0.85
+}
+
+FOOT_OPTIONS = [
+    "🦶 오른발잡이 (Right, 기준)",
+    "🦶 왼발잡이 (Left, CB·FB·WG/CAM +3%)",
+    "⚡ 양발잡이 (Both, 전 포지션 +3%)"
+]
+
+MULTI_SEASON_WEIGHTS = {
+    "🌟 3시즌+ 연속 검증 (꾸준한 핵심 주전, +4%)": 1.04,
+    "⚖️ 2시즌 연속 검증 (표준 주전, 기준)": 1.00,
+    "⚠️ 첫 풀시즌 돌파 / 원시즌 원더 주의 (-5%)": 0.95,
+    "🌱 유망주 / 1군 풀시즌 표본 부족 (-3%)": 0.97
+}
+
+def get_foot_weight(foot_str, position_name):
+    fs = str(foot_str)
+    if "양발" in fs:
+        return 1.03
+    if "왼발" in fs:
+        if any(k in str(position_name) for k in ["CB", "RB/LB/WB", "WG/CAM", "센터백", "풀백", "윙백", "윙어", "공격형"]):
+            return 1.03
+    return 1.00
+
 def get_positional_age_weight(age, position_name):
     if any(k in position_name for k in ["ST/CF", "WG/CAM", "스트라이커", "윙어"]):
         return 1.25 if age <= 19 else (1.18 if age <= 21 else (1.12 if age <= 23 else (1.05 if age <= 27 else (1.00 if age <= 29 else (0.94 if age <= 31 else (0.82 if age <= 34 else 0.68))))))
@@ -929,7 +973,15 @@ def recalculate_row_with_new_balance(row_dict):
         sf_r = 1.10 if "겨울" in season_v else 1.00
         tt_w_r = 0.95 if "바이백" in ttype_v else (0.97 if "셀온" in ttype_v else 1.00)
 
-        full_fair_r = tm_v * lw_r * aw_r * cw_r * ctw_r * pw_r * vw_r * rw_r * opta_r * tt_w_r * sw_r * iw_r * uw_r * sf_r
+        # 신규 13~15대 가중치 복원 (과거 저장 행은 태그가 없으므로 1.00 자동 호환)
+        sel_tag = extract_tag_from_notes(notes_v, "SELLER")
+        foot_tag = extract_tag_from_notes(notes_v, "FOOT")
+        multi_tag = extract_tag_from_notes(notes_v, "MULTI")
+        seller_w_r = next((v for k, v in SELLER_CONTEXT_WEIGHTS.items() if sel_tag and sel_tag in k), 1.00)
+        foot_w_r = get_foot_weight(foot_tag, pos_v) if foot_tag else 1.00
+        multi_w_r = next((v for k, v in MULTI_SEASON_WEIGHTS.items() if multi_tag and multi_tag in k), 1.00)
+
+        full_fair_r = tm_v * lw_r * aw_r * cw_r * ctw_r * pw_r * vw_r * rw_r * opta_r * tt_w_r * sw_r * iw_r * uw_r * seller_w_r * foot_w_r * multi_w_r * sf_r
         if ("임대" in ttype_v) and ("의무" not in ttype_v):
             fair_r = round(full_fair_r * 0.16, 1)
             diff_r, ov_r, v_delta, st_r = compute_loan_evaluation(full_fair_r, fee_v, wage_v, "선택" in ttype_v, is_out_r)
@@ -952,7 +1004,7 @@ def recalculate_row_with_new_balance(row_dict):
             base_sc = 7.50
             st_r = "⚖️ 비공개 (적정가 추정)" if "비공개" in ttype_v else ("⚖️ 적정가 (Fair Deal)" if abs(diff_r) <= (fair_r * 0.05) else (f"⚠️ {'고가 매각 성공' if is_out_r else '고평가/오버페이'} (+{ov_r:.1f}%)" if diff_r > 0 else f"💎 {'헐값 매각 손해' if is_out_r else '저평가/혜자'} ({ov_r:.1f}%)"))
 
-        sc_r = round(max(1.00, min(10.00, base_sc + v_delta + max(-0.8, min(1.0, (rat_v - 7.00) * 1.5)) + max(-0.8, min(0.8, (aw_r - 1.00) * 3.2)) + (sw_r - 1.00) * 4.0 + (iw_r - 1.00) * 3.5 + (rw_r - 1.00) * 2.5 + (uw_r - 1.00) * 1.5)), 2)
+        sc_r = round(max(1.00, min(10.00, base_sc + v_delta + max(-0.8, min(1.0, (rat_v - 7.00) * 1.5)) + max(-0.8, min(0.8, (aw_r - 1.00) * 3.2)) + (sw_r - 1.00) * 4.0 + (iw_r - 1.00) * 3.5 + (rw_r - 1.00) * 2.5 + (uw_r - 1.00) * 1.5 + (multi_w_r - 1.00) * 3.5 + (foot_w_r - 1.00) * 2.0)), 2)
         return {"fair_val": fair_r, "diff": diff_r, "status": st_r, "deal_score": sc_r}
     except Exception: return None
 
@@ -989,7 +1041,7 @@ tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs([
 ])
 _part1a_end = True
 # ==============================================================================
-# [PART 1-B] TAB 1: 적정 이적료 평가 (기준시즌 고정 · 안전범위 보정 · AI 근거 리포트)
+# [PART 1-B] TAB 1: 적정 이적료 평가 (15대 가중치 · 파는구단/주발/멀티시즌 · AI 자동 판별)
 # ==============================================================================
 with tab1:
     if st.session_state["last_saved_msg"]:
@@ -1012,7 +1064,10 @@ with tab1:
         "reg_status": list(REGISTRATION_WEIGHTS.keys())[1],
         "big_stage": list(BIG_STAGE_WEIGHTS.keys())[0],
         "injury": list(INJURY_WEIGHTS.keys())[1],
-        "urgency": list(URGENCY_WEIGHTS.keys())[0]
+        "urgency": list(URGENCY_WEIGHTS.keys())[0],
+        "seller_context": list(SELLER_CONTEXT_WEIGHTS.keys())[0],
+        "foot": FOOT_OPTIONS[0],
+        "multi_season": list(MULTI_SEASON_WEIGHTS.keys())[1]
     }
 
     if "current_form" not in st.session_state:
@@ -1049,7 +1104,7 @@ with tab1:
                     else:
                         active_search_season = chosen_s_opt
                         st.write("")
-                        st.caption(f"🔒 현재 **{active_search_season}** 정규리그 기록만 검색하도록 고정되어 있습니다.")
+                        st.caption(f"🔒 현재 **{active_search_season}** 정규리그 기록 + 최근 3시즌 검증·주발·이적 배경을 자동 판별합니다.")
 
                 up_c1, up_c2 = st.columns([2, 1])
                 with up_c1:
@@ -1087,7 +1142,7 @@ with tab1:
                         with c_rb1:
                             if st.button(f"⚡ 선택한 선수 [{active_search_season}] AI 검색 & 1·2번 탭 자동 채우기", type="primary", use_container_width=True, key="ai_search_fill_btn"):
                                 target_p = roster_list[sel_idx_r]
-                                with st.spinner(f"'{target_p.get('name')}'의 {active_search_season} TM/FotMob 데이터를 검색 중입니다..."):
+                                with st.spinner(f"'{target_p.get('name')}'의 {active_search_season} 기록 · 주발 · 3시즌 검증 · 이적 배경을 검색 중입니다..."):
                                     p_data, used_m2, err_m2 = gemini_search_player_stats(
                                         st.session_state["gemini_api_key_val"], target_p, active_gemini_model, target_season=active_search_season
                                     )
@@ -1098,7 +1153,6 @@ with tab1:
                                         cf_now["name"] = str(p_data.get("name", target_p.get("name", ""))).strip()
                                         cf_now["nat"] = str(p_data.get("nat", "")).strip()
 
-                                        # 스샷에 명시된 나이·TM 시장가치 최우선 고정 (안전 범위 적용)
                                         age_shot = int(float(target_p.get("age", 0) or 0))
                                         tm_shot = int(float(target_p.get("tm", 0) or 0))
                                         raw_age = age_shot if age_shot > 0 else int(float(p_data.get("age", 25) or 25))
@@ -1114,7 +1168,6 @@ with tab1:
                                         cf_now["notes"] = ""
                                         cf_now["trade_type"] = "🔴 방출 / 판매 (OUT)" if target_p.get("trade_type") == "OUT" else "🔵 영입 (IN)"
 
-                                        # 드롭다운 자동 매칭
                                         pos_code = str(p_data.get("pos", "CM/CDM"))
                                         cf_now["pos"] = next((k for k in POSITION_WEIGHTS if pos_code in k), list(POSITION_WEIGHTS.keys())[2])
 
@@ -1141,35 +1194,44 @@ with tab1:
                                         rg_str = str(p_data.get("reg_status", "일반")).strip()
                                         cf_now["reg_status"] = next((k for k in REGISTRATION_WEIGHTS if rg_str and rg_str in k), list(REGISTRATION_WEIGHTS.keys())[0])
 
-                                        # 2번 탭 FotMob 스탯 자동 채우기 (StreamlitValueBelowMinError 방지 안전 범위 적용)
+                                        # 신규 13~15대 가중치 AI 자동 매칭
+                                        sc_str = str(p_data.get("seller_context", "일반 협상")).strip()
+                                        cf_now["seller_context"] = next((k for k in SELLER_CONTEXT_WEIGHTS if sc_str and sc_str in k), list(SELLER_CONTEXT_WEIGHTS.keys())[0])
+
+                                        ft_str = str(p_data.get("foot", "오른발")).strip()
+                                        cf_now["foot"] = next((k for k in FOOT_OPTIONS if ft_str and ft_str in k), FOOT_OPTIONS[0])
+
+                                        ms_str = str(p_data.get("multi_season", "2시즌")).strip()
+                                        cf_now["multi_season"] = next((k for k in MULTI_SEASON_WEIGHTS if ms_str and ms_str in k), list(MULTI_SEASON_WEIGHTS.keys())[1])
+
                                         int_bounds = {
                                             "matches": ("f_matches", 1, 70),
                                             "starts": ("f_starts", 0, 70),
-                                            "mins": ("f_mins", 1, 6000),
-                                            "goals": ("f_goals", 0, 100),
-                                            "assists": ("f_assists", 0, 100),
-                                            "shots": ("f_shots", 0, 400),
-                                            "sot": ("f_sot", 0, 250),
-                                            "chances": ("f_chances", 0, 300),
-                                            "big_chances": ("f_big_chances", 0, 100),
+                                            "mins": ("f_mins", 90, 5500),
+                                            "goals": ("f_goals", 0, 80),
+                                            "assists": ("f_assists", 0, 60),
+                                            "shots": ("f_shots", 0, 350),
+                                            "sot": ("f_sot", 0, 200),
+                                            "chances": ("f_chances", 0, 250),
+                                            "big_chances": ("f_big_chances", 0, 80),
                                             "pk": ("f_pk", 0, 30),
-                                            "dribbles": ("f_dribbles", 0, 300),
+                                            "dribbles": ("f_dribbles", 0, 250),
                                             "touches_box": ("f_touches_box", 0, 600),
-                                            "tackles": ("f_tackles", 0, 800),
+                                            "tackles": ("f_tackles", 0, 1500),
                                             "gk_saves": ("f_gk_saves", 0, 300),
                                             "gk_conceded": ("f_gk_conceded", 0, 150),
-                                            "gk_cs": ("f_gk_cs", 0, 50),
+                                            "gk_cs": ("f_gk_cs", 0, 45),
                                             "gk_errors": ("f_gk_errors", 0, 20),
-                                            "gk_claims": ("f_gk_claims", 0, 150)
+                                            "gk_claims": ("f_gk_claims", 0, 120)
                                         }
                                         flt_bounds = {
                                             "rating": ("f_rating", 5.0, 10.0, 6.80),
                                             "xg": ("f_xg", 0.0, 80.0, 0.0),
-                                            "xa": ("f_xa", 0.0, 50.0, 0.0),
-                                            "pass_pct": ("f_pass_pct", 0.0, 100.0, 80.0),
-                                            "duels_pct": ("f_duels_pct", 0.0, 100.0, 50.0),
-                                            "aerial_pct": ("f_aerial_pct", 0.0, 100.0, 50.0),
-                                            "gk_prevented": ("f_gk_prevented", -20.0, 25.0, 0.0)
+                                            "xa": ("f_xa", 0.0, 60.0, 0.0),
+                                            "pass_pct": ("f_pass_pct", 30.0, 100.0, 80.0),
+                                            "duels_pct": ("f_duels_pct", 20.0, 100.0, 50.0),
+                                            "aerial_pct": ("f_aerial_pct", 20.0, 100.0, 50.0),
+                                            "gk_prevented": ("f_gk_prevented", -30.0, 40.0, 0.0)
                                         }
                                         for k_src, (k_dst, lo, hi) in int_bounds.items():
                                             if k_src in p_data and p_data[k_src] is not None:
@@ -1188,7 +1250,6 @@ with tab1:
                                                 except Exception:
                                                     st.session_state[k_dst] = fallback_v
 
-                                        # AI 검색 근거 리포트 저장
                                         st.session_state["last_ai_evidence"] = {
                                             "name": cf_now["name"],
                                             "season": active_search_season,
@@ -1200,7 +1261,7 @@ with tab1:
                                             "sources": st.session_state.get("last_grounding_sources", [])
                                         }
 
-                                        st.session_state["last_saved_msg"] = f"🤖 '{cf_now['name']}' [{active_search_season}] AI 검색 완료 ({used_m2})! 아래 근거 리포트와 1·2번 탭 입력칸을 검수 후 저장해 주세요."
+                                        st.session_state["last_saved_msg"] = f"🤖 '{cf_now['name']}' [{active_search_season}] AI 검색 완료 ({used_m2})! 아래 근거 리포트와 15대 가중치·2번 탭 스탯을 검수해 주세요."
                                         st.session_state["form_key_id"] += 1
                                         st.rerun()
                                     else:
@@ -1255,7 +1316,7 @@ with tab1:
                             if s_k in parsed:
                                 val_p = float(parsed[s_k]) if s_k in ["rating", "xg", "xa"] else int(float(parsed[s_k]))
                                 if s_k == "matches": val_p = max(1, min(70, val_p))
-                                elif s_k == "mins": val_p = max(1, min(6000, val_p))
+                                elif s_k == "mins": val_p = max(90, min(5500, val_p))
                                 elif s_k == "rating": val_p = max(5.0, min(10.0, val_p if val_p > 0 else 6.80))
                                 st.session_state[st_k] = val_p
                         st.session_state["form_key_id"] += 1
@@ -1309,6 +1370,13 @@ with tab1:
                         urg_match = next((u_k for u_k in URGENCY_WEIGHTS.keys() if u_k.split(" (")[0] in notes_val), list(URGENCY_WEIGHTS.keys())[0])
                         vers_match = list(VERSATILITY_WEIGHTS.keys())[2] if len(saved_sub_pos) >= 2 else (list(VERSATILITY_WEIGHTS.keys())[1] if len(saved_sub_pos) == 1 else list(VERSATILITY_WEIGHTS.keys())[0])
 
+                        saved_seller_tag = extract_tag_from_notes(notes_val, "SELLER")
+                        saved_foot_tag = extract_tag_from_notes(notes_val, "FOOT")
+                        saved_multi_tag = extract_tag_from_notes(notes_val, "MULTI")
+                        seller_match = next((k for k in SELLER_CONTEXT_WEIGHTS.keys() if saved_seller_tag and saved_seller_tag in k), list(SELLER_CONTEXT_WEIGHTS.keys())[0])
+                        foot_match = next((k for k in FOOT_OPTIONS if saved_foot_tag and saved_foot_tag in k), FOOT_OPTIONS[0])
+                        multi_match = next((k for k in MULTI_SEASON_WEIGHTS.keys() if saved_multi_tag and saved_multi_tag in k), list(MULTI_SEASON_WEIGHTS.keys())[1])
+
                         st.session_state["current_form"] = {
                             "name": str(rd.get("선수명", "")),
                             "nat": str(rd.get("국적", "")),
@@ -1334,12 +1402,15 @@ with tab1:
                             "reg_status": reg_match,
                             "big_stage": list(BIG_STAGE_WEIGHTS.keys())[0],
                             "injury": list(INJURY_WEIGHTS.keys())[1],
-                            "urgency": urg_match
+                            "urgency": urg_match,
+                            "seller_context": seller_match,
+                            "foot": foot_match,
+                            "multi_season": multi_match
                         }
 
                         st.session_state["f_matches"] = max(1, min(70, int(find_val(rd, ["이전_출전경기", "직전_경기수", "출전경기", "matches"], 28))))
                         st.session_state["f_starts"] = max(0, min(70, int(find_val(rd, ["선발출전", "직전_선발", "선발", "starts"], 25))))
-                        st.session_state["f_mins"] = max(1, min(6000, int(find_val(rd, ["이전_출전시간", "직전_출전시간", "출전시간", "mins"], 2206))))
+                        st.session_state["f_mins"] = max(90, min(5500, int(find_val(rd, ["이전_출전시간", "직전_출전시간", "출전시간", "mins"], 2206))))
                         st.session_state["f_rating"] = max(5.0, min(10.0, float(find_val(rd, ["이전_FotMob평점", "직전_평점", "이전평점", "FotMob평점", "평점", "rating"], 7.32))))
                         st.session_state["f_goals"] = int(find_val(rd, ["이전_골", "직전_골", "골", "goals"], 16))
                         st.session_state["f_xg"] = float(find_val(rd, ["이전_xg", "직전_xg", "xg"], 17.44))
@@ -1453,6 +1524,18 @@ with tab1:
             urg_val = cf.get("urgency", list(URGENCY_WEIGHTS.keys())[0])
             urgency_status = st.selectbox("영입 구단 절박성 & 취약 포지션", list(URGENCY_WEIGHTS.keys()), index=list(URGENCY_WEIGHTS.keys()).index(urg_val) if urg_val in URGENCY_WEIGHTS else 0, key=f"urg_{k_id}")
 
+        # [신규 13~15대 가중치 입력] 파는 구단 사정 · 멀티 시즌 검증도 · 주발 희소성
+        c_n13, c_n14 = st.columns(2)
+        with c_n13:
+            sel_ctx_val = cf.get("seller_context", list(SELLER_CONTEXT_WEIGHTS.keys())[0])
+            seller_context = st.selectbox("파는 구단 사정 & 라이벌 택스", list(SELLER_CONTEXT_WEIGHTS.keys()), index=list(SELLER_CONTEXT_WEIGHTS.keys()).index(sel_ctx_val) if sel_ctx_val in SELLER_CONTEXT_WEIGHTS else 0, key=f"seller_ctx_{k_id}")
+        with c_n14:
+            multi_val = cf.get("multi_season", list(MULTI_SEASON_WEIGHTS.keys())[1])
+            multi_season = st.selectbox("멀티 시즌 검증도 (원시즌 원더 체크)", list(MULTI_SEASON_WEIGHTS.keys()), index=list(MULTI_SEASON_WEIGHTS.keys()).index(multi_val) if multi_val in MULTI_SEASON_WEIGHTS else 1, key=f"multi_season_{k_id}")
+
+        foot_val = cf.get("foot", FOOT_OPTIONS[0])
+        player_foot = st.selectbox("주발 희소성 (왼발 CB·FB·WG/CAM · 양발 프리미엄)", FOOT_OPTIONS, index=FOOT_OPTIONS.index(foot_val) if foot_val in FOOT_OPTIONS else 0, key=f"foot_{k_id}")
+
         selling_league = st.selectbox("보내는 리그 (원소속 리그)", list(LEAGUE_WEIGHTS.keys()), index=list(LEAGUE_WEIGHTS.keys()).index(cf.get("from_league", list(LEAGUE_WEIGHTS.keys())[0])) if cf.get("from_league", "") in LEAGUE_WEIGHTS else 0, key=f"league_{k_id}")
         buying_club_tier = st.selectbox("영입하는 구단 규모", list(CLUB_TIERS.keys()), index=list(CLUB_TIERS.keys()).index(cf.get("buying_tier", list(CLUB_TIERS.keys())[1])) if cf.get("buying_tier", "") in CLUB_TIERS else 1, key=f"tier_{k_id}")
         remaining_contract = st.selectbox("이적 당시 잔여 계약 기간", list(CONTRACT_WEIGHTS.keys()), index=list(CONTRACT_WEIGHTS.keys()).index(cf.get("contract", list(CONTRACT_WEIGHTS.keys())[2])) if cf.get("contract", "") in CONTRACT_WEIGHTS else 2, key=f"contract_{k_id}")
@@ -1543,11 +1626,18 @@ with tab1:
     stage_w = BIG_STAGE_WEIGHTS[big_stage]
     inj_w = INJURY_WEIGHTS[injury_status]
     urg_w = URGENCY_WEIGHTS[urgency_status]
+    seller_w = SELLER_CONTEXT_WEIGHTS[seller_context]
+    foot_w = get_foot_weight(player_foot, main_position)
+    multi_w = MULTI_SEASON_WEIGHTS[multi_season]
 
     is_winter = "겨울" in season_val
     season_factor = 1.10 if is_winter else 1.00
 
-    full_permanent_fair_val = tm_market_value * league_w * age_w * club_w * contract_w * pos_w * vers_w * reg_w * opta_w * ttype_w * stage_w * inj_w * urg_w * season_factor
+    full_permanent_fair_val = (
+        tm_market_value * league_w * age_w * club_w * contract_w * pos_w * vers_w
+        * reg_w * opta_w * ttype_w * stage_w * inj_w * urg_w
+        * seller_w * foot_w * multi_w * season_factor
+    )
 
     if is_loan_type:
         fair_value = round(full_permanent_fair_val * 0.16, 1)
@@ -1602,7 +1692,10 @@ with tab1:
 
         rating_delta = max(-0.8, min(1.0, (cur_rating - 7.00) * 1.5))
         age_delta = max(-0.8, min(0.8, (age_w - 1.00) * 3.2))
-        risk_delta = (stage_w - 1.00) * 4.0 + (inj_w - 1.00) * 3.5 + (reg_w - 1.00) * 2.5 + (urg_w - 1.00) * 1.5
+        risk_delta = (
+            (stage_w - 1.00) * 4.0 + (inj_w - 1.00) * 3.5 + (reg_w - 1.00) * 2.5
+            + (urg_w - 1.00) * 1.5 + (multi_w - 1.00) * 3.5 + (foot_w - 1.00) * 2.0
+        )
 
         final_deal_score = round(max(1.00, min(10.00, base_deal_score + val_score_delta + rating_delta + age_delta + risk_delta)), 2)
         ext_val_score_delta = val_score_delta if (is_fa or is_loan_type) else (0.0 if is_undisclosed else max(-3.5, min(2.5, score_multiplier * (ext_overpay_pct / 20.0))))
@@ -1680,6 +1773,9 @@ with tab1:
         ttype_short = transfer_type.split(" (")[0]
         reg_short = reg_status.split(" (")[0]
         urg_short = urgency_status.split(" (")[0]
+        seller_short = seller_context.split(" (")[0]
+        foot_short = player_foot.split(" (")[0]
+        multi_short = multi_season.split(" (")[0]
 
         from_t_disp = in_from_team.strip() if in_from_team.strip() else "원소속팀"
         to_t_disp = in_to_team.strip() if in_to_team.strip() else "영입구단"
@@ -1690,11 +1786,11 @@ with tab1:
         idx_league = to_public_index(raw_stat_league_w, 0.45, 1.00)
         idx_age = to_public_index(age_w, 0.72, 1.25)
         idx_perf = int(round(max(55, min(98, (cur_rating - 6.0) * 22 + 52))))
-        idx_stage = to_public_index(stage_w, 0.98, 1.03)
+        idx_stage = to_public_index((stage_w + multi_w) / 2.0, 0.96, 1.04)
         idx_inj = to_public_index(inj_w, 0.92, 1.02)
-        idx_tactic = to_public_index((pos_w + vers_w + reg_w + urg_w) / 4.0, 0.98, 1.04)
+        idx_tactic = to_public_index((pos_w + vers_w + reg_w + urg_w + foot_w) / 5.0, 0.98, 1.04)
 
-        hex_cats = ['리그 경쟁력', '에이징/포텐', '직전 퍼포먼스', '빅매치 검증', '피지컬 내구성', '전술 적합성']
+        hex_cats = ['리그 경쟁력', '에이징/포텐', '직전 퍼포먼스', '빅매치/꾸준함', '피지컬 내구성', '전술 적합성']
         hex_scores = [idx_league, idx_age, idx_perf, idx_stage, idx_inj, idx_tactic]
         svg_radar_t1 = build_svg_radar(hex_cats, hex_scores, color_a="#38BDF8" if not is_out_trade else "#F43F5E", size=330)
 
@@ -1773,7 +1869,8 @@ with tab1:
             st.session_state.get("f_gk_errors", 0), st.session_state.get("f_gk_claims", 18),
             st.session_state["f_matches"], st.session_state.get("f_starts", 25),
             st.session_state["f_mins"], overpay_pct, big_stage, injury_status,
-            reg_status, versatility, remaining_contract, urgency_status, raw_stat_league_w
+            reg_status, versatility, remaining_contract, urgency_status, raw_stat_league_w,
+            seller_str=seller_context, foot_str=player_foot, multi_str=multi_season
         )
 
         traits_badges_html = "".join([
@@ -1814,6 +1911,7 @@ with tab1:
                     <div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:9px;">
                         <span style="background:#0F172A; border:1px solid #334155; padding:4px 10px; border-radius:8px; font-size:11.5px; color:#E2E8F0;">🎂 <b>만 {player_age}세</b></span>
                         <span style="background:#0F172A; border:1px solid #38BDF8; padding:4px 10px; border-radius:8px; font-size:11.5px; color:#7DD3FC;">⚽ <b>{pos_short}</b></span>
+                        <span style="background:#0F172A; border:1px solid #334155; padding:4px 10px; border-radius:8px; font-size:11.5px; color:#E2E8F0;"><b>{foot_short}</b></span>
                         <span style="background:#0F172A; border:1px solid #334155; padding:4px 10px; border-radius:8px; font-size:11.5px; color:#E2E8F0;">🌍 출발: <b>{selling_league.split(' (')[0]}</b></span>
                     </div>
                 </div>
@@ -1910,34 +2008,42 @@ with tab1:
         </div>
 
         <div class="glass-panel" style="padding:16px 18px;">
-            <div style="font-size:12.5px; font-weight:900; color:#94A3B8; margin-bottom:12px; letter-spacing:0.3px;">📋 12대 세부 스카우팅 프로파일링 (가중치 알고리즘 반영 · 배율 비공개)</div>
-            <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:9px; font-size:12px;">
-                <div style="background:#090D16; padding:9px 11px; border-radius:10px; border-left:3px solid #38BDF8;"><div style="color:#64748B; font-size:10.5px; font-weight:700;">01. 출발 리그 수준</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{selling_league.split(' (')[0]}</div></div>
-                <div style="background:#090D16; padding:9px 11px; border-radius:10px; border-left:3px solid #10B981;"><div style="color:#64748B; font-size:10.5px; font-weight:700;">02. 에이징 커브 구간</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">만 {player_age}세 ({pos_short})</div></div>
-                <div style="background:#090D16; padding:9px 11px; border-radius:10px; border-left:3px solid #A855F7;"><div style="color:#64748B; font-size:10.5px; font-weight:700;">03. 영입 구단 스케일</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{buying_club_tier.split(':')[0]}</div></div>
-                <div style="background:#090D16; padding:9px 11px; border-radius:10px; border-left:3px solid #F59E0B;"><div style="color:#64748B; font-size:10.5px; font-weight:700;">04. 잔여 계약 기간</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{remaining_contract.split(' (')[0]}</div></div>
-                <div style="background:#090D16; padding:9px 11px; border-radius:10px; border-left:3px solid #EC4899;"><div style="color:#64748B; font-size:10.5px; font-weight:700;">05. 주 포지션 가치</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{pos_short}</div></div>
-                <div style="background:#090D16; padding:9px 11px; border-radius:10px; border-left:3px solid #2DD4BF;"><div style="color:#64748B; font-size:10.5px; font-weight:700;">06. 멀티 포지션 소화</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{versatility.split(' (')[0]}</div></div>
-                <div style="background:#090D16; padding:9px 11px; border-radius:10px; border-left:3px solid #38BDF8;"><div style="color:#64748B; font-size:10.5px; font-weight:700;">07. 등록 쿼터 / HG</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{reg_short}</div></div>
-                <div style="background:#090D16; padding:9px 11px; border-radius:10px; border-left:3px solid #10B981;"><div style="color:#64748B; font-size:10.5px; font-weight:700;">08. 직전 시즌 활약도</div><div style="color:#38BDF8; font-weight:800; margin-top:2px;">★{cur_rating:.2f} ({opta_desc.split(' ')[1]})</div></div>
-                <div style="background:#090D16; padding:9px 11px; border-radius:10px; border-left:3px solid #A855F7;"><div style="color:#64748B; font-size:10.5px; font-weight:700;">09. 계약 및 이적 형태</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{ttype_short}</div></div>
-                <div style="background:#090D16; padding:9px 11px; border-radius:10px; border-left:3px solid #F59E0B;"><div style="color:#64748B; font-size:10.5px; font-weight:700;">10. 빅매치 / UCL 검증</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{big_stage.split(' (')[0]}</div></div>
-                <div style="background:#090D16; padding:9px 11px; border-radius:10px; border-left:3px solid #EC4899;"><div style="color:#64748B; font-size:10.5px; font-weight:700;">11. 메디컬 (직전 1년)</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{injury_status.split(' (')[0]}</div></div>
-                <div style="background:#090D16; padding:9px 11px; border-radius:10px; border-left:3px solid #2DD4BF;"><div style="color:#64748B; font-size:10.5px; font-weight:700;">12. 구단 영입 절박성</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{urg_short}</div></div>
+            <div style="font-size:12.5px; font-weight:900; color:#94A3B8; margin-bottom:12px; letter-spacing:0.3px;">📋 15대 세부 스카우팅 프로파일링 (가중치 알고리즘 반영 · 배율 비공개)</div>
+            <div style="display:grid; grid-template-columns:repeat(5, 1fr); gap:8px; font-size:11.5px;">
+                <div style="background:#090D16; padding:8px 10px; border-radius:10px; border-left:3px solid #38BDF8;"><div style="color:#64748B; font-size:10px; font-weight:700;">01. 출발 리그 수준</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{selling_league.split(' (')[0]}</div></div>
+                <div style="background:#090D16; padding:8px 10px; border-radius:10px; border-left:3px solid #10B981;"><div style="color:#64748B; font-size:10px; font-weight:700;">02. 에이징 커브 구간</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">만 {player_age}세 ({pos_short})</div></div>
+                <div style="background:#090D16; padding:8px 10px; border-radius:10px; border-left:3px solid #A855F7;"><div style="color:#64748B; font-size:10px; font-weight:700;">03. 영입 구단 스케일</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{buying_club_tier.split(':')[0]}</div></div>
+                <div style="background:#090D16; padding:8px 10px; border-radius:10px; border-left:3px solid #F59E0B;"><div style="color:#64748B; font-size:10px; font-weight:700;">04. 잔여 계약 기간</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{remaining_contract.split(' (')[0]}</div></div>
+                <div style="background:#090D16; padding:8px 10px; border-radius:10px; border-left:3px solid #EC4899;"><div style="color:#64748B; font-size:10px; font-weight:700;">05. 주 포지션 가치</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{pos_short}</div></div>
+                <div style="background:#090D16; padding:8px 10px; border-radius:10px; border-left:3px solid #2DD4BF;"><div style="color:#64748B; font-size:10px; font-weight:700;">06. 멀티 포지션 소화</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{versatility.split(' (')[0]}</div></div>
+                <div style="background:#090D16; padding:8px 10px; border-radius:10px; border-left:3px solid #38BDF8;"><div style="color:#64748B; font-size:10px; font-weight:700;">07. 등록 쿼터 / HG</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{reg_short}</div></div>
+                <div style="background:#090D16; padding:8px 10px; border-radius:10px; border-left:3px solid #10B981;"><div style="color:#64748B; font-size:10px; font-weight:700;">08. 직전 시즌 활약도</div><div style="color:#38BDF8; font-weight:800; margin-top:2px;">★{cur_rating:.2f} ({opta_desc.split(' ')[1]})</div></div>
+                <div style="background:#090D16; padding:8px 10px; border-radius:10px; border-left:3px solid #A855F7;"><div style="color:#64748B; font-size:10px; font-weight:700;">09. 계약 및 이적 형태</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{ttype_short}</div></div>
+                <div style="background:#090D16; padding:8px 10px; border-radius:10px; border-left:3px solid #F59E0B;"><div style="color:#64748B; font-size:10px; font-weight:700;">10. 빅매치 / UCL 검증</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{big_stage.split(' (')[0]}</div></div>
+                <div style="background:#090D16; padding:8px 10px; border-radius:10px; border-left:3px solid #EC4899;"><div style="color:#64748B; font-size:10px; font-weight:700;">11. 메디컬 (직전 1년)</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{injury_status.split(' (')[0]}</div></div>
+                <div style="background:#090D16; padding:8px 10px; border-radius:10px; border-left:3px solid #2DD4BF;"><div style="color:#64748B; font-size:10px; font-weight:700;">12. 구단 영입 절박성</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{urg_short}</div></div>
+                <div style="background:#090D16; padding:8px 10px; border-radius:10px; border-left:3px solid #FB7185;"><div style="color:#64748B; font-size:10px; font-weight:700;">13. 파는 구단 사정</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{seller_short}</div></div>
+                <div style="background:#090D16; padding:8px 10px; border-radius:10px; border-left:3px solid #FBBF24;"><div style="color:#64748B; font-size:10px; font-weight:700;">14. 주발 희소성</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{foot_short}</div></div>
+                <div style="background:#090D16; padding:8px 10px; border-radius:10px; border-left:3px solid #C084FC;"><div style="color:#64748B; font-size:10px; font-weight:700;">15. 멀티 시즌 검증</div><div style="color:#F8FAFC; font-weight:800; margin-top:2px;">{multi_short}</div></div>
             </div>
         </div>
         """
-        render_copyable_infographic(tab1_board_html, filename=f"scouting_{display_name}", height=1170)
+        render_copyable_infographic(tab1_board_html, filename=f"scouting_{display_name}", height=1200)
 
-        with st.expander("🔍 [내부 관리용] 12대 세부 가중치 적용 현황표 & 누적 배율 (외부 비공개 확인용)", expanded=False):
+        with st.expander("🔍 [내부 관리용] 15대 세부 가중치 적용 현황표 & 누적 배율 (외부 비공개 확인용)", expanded=False):
             eff_ttype_disp = 0.16 if is_loan_type else ttype_w
-            total_multiplier = league_w * age_w * club_w * contract_w * pos_w * vers_w * reg_w * opta_w * eff_ttype_disp * stage_w * inj_w * urg_w * season_factor
+            total_multiplier = (
+                league_w * age_w * club_w * contract_w * pos_w * vers_w * reg_w
+                * opta_w * eff_ttype_disp * stage_w * inj_w * urg_w
+                * seller_w * foot_w * multi_w * season_factor
+            )
             df_weights_live = pd.DataFrame({
                 "가중치 세부 항목": [
                     "① 원소속 리그 (이적료 보정 가중치)", "② 포지션별 나이(에이징 커브)", "③ 영입 구단 규모 (클럽 티어)",
                     "④ 이적 당시 잔여 계약 기간", "⑤ 주 포지션 시장 희소성", "⑥ 멀티 포지션 소화 능력",
                     "⑦ 스쿼드 등록 / HG 쿼터", "⑧ FotMob 실적 및 평점 가중치", "⑨ 이적 형태 & 계약 조항",
                     "⑩ UCL / 빅매치 검증도", "⑪ 부상 내구성 (직전 1년 기준)", "⑫ 영입 구단 절박성 & 취약 포지션",
+                    "⑬ 파는 구단 사정 & 라이벌 택스", "⑭ 주발 희소성 (왼발/양발 프리미엄)", "⑮ 멀티 시즌 검증도 (원시즌 원더)",
                     "❄️ 계절성 프리미엄 (겨울 특수)", "🎯 [종합] 최종 누적 가중치 배율"
                 ],
                 "선택된 조건 / 등급": [
@@ -1945,12 +2051,14 @@ with tab1:
                     remaining_contract.split(" (")[0], pos_short, versatility.split(" (")[0],
                     reg_status.split(" (")[0], f"★{cur_rating:.2f} ({opta_desc})", ttype_short,
                     big_stage.split(" (")[0], injury_status.split(" (")[0], urgency_status.split(" (")[0],
-                    "+10% 겨울 프리미엄" if is_winter else "여름 표준 시장", "12대 가중치 총 곱셈 합산"
+                    seller_short, foot_short, multi_short,
+                    "+10% 겨울 프리미엄" if is_winter else "여름 표준 시장", "15대 가중치 총 곱셈 합산"
                 ],
                 "실시간 배율": [
                     f"{league_w:.2f}x (스탯용 {raw_stat_league_w:.2f}x)", f"{age_w:.2f}x", f"{club_w:.2f}x", f"{contract_w:.2f}x",
                     f"{pos_w:.2f}x", f"{vers_w:.2f}x", f"{reg_w:.2f}x", f"{opta_w:.2f}x",
                     f"{eff_ttype_disp:.2f}x", f"{stage_w:.2f}x", f"{inj_w:.2f}x", f"{urg_w:.2f}x",
+                    f"{seller_w:.2f}x", f"{foot_w:.2f}x", f"{multi_w:.2f}x",
                     f"{season_factor:.2f}x", f"✨ {total_multiplier:.3f}x"
                 ]
             })
@@ -1959,7 +2067,7 @@ with tab1:
     st.markdown("---")
     display_pname_t1 = player_name.strip() if player_name.strip() else "선수명 미입력"
     tag_btn_name_t1 = "🔴 방출(OUT) 데이터" if is_out_trade else "🔵 영입(IN) 데이터"
-    btn_label_t1 = f"🔄 '{display_pname_t1}' 수정된 데이터 구글 시트에 업데이트(덮어쓰기)" if edit_toggle else f"💾 {tag_btn_name_t1} 구글 시트에 바로 저장하기 (구단 로고·서브포지션 자동 저장)"
+    btn_label_t1 = f"🔄 '{display_pname_t1}' 수정된 데이터 구글 시트에 업데이트(덮어쓰기)" if edit_toggle else f"💾 {tag_btn_name_t1} 구글 시트에 바로 저장하기 (15대 가중치·구단 로고 자동 저장)"
 
     if st.button(btn_label_t1, type="primary", use_container_width=True, key="save_btn_tab1"):
         if not player_name.strip():
@@ -1978,6 +2086,7 @@ with tab1:
                 detailed_notes = f"[{'방출' if is_out_trade else '영입'}|{ttype_short}|{reg_short}|{urg_short}|UCL:{stage_w:.2f}|메디컬:{inj_w:.2f}] 계약:{contract_desc}"
                 if clean_user_note: detailed_notes += f" | {clean_user_note}"
                 if is_gk: detailed_notes += f" | GK[선방:{st.session_state.get('f_gk_saves', 78)}|실점:{st.session_state.get('f_gk_conceded', 28)}]"
+                detailed_notes += f" ||SELLER:{seller_short}|| ||FOOT:{foot_short}|| ||MULTI:{multi_short}||"
                 if manual_sub_positions: detailed_notes += f" ||SUBPOS:{','.join(manual_sub_positions)}||"
                 if raw_from_logo: detailed_notes += f" ||LOGO_FROM:{raw_from_logo}||"
                 if raw_to_logo: detailed_notes += f" ||LOGO_TO:{raw_to_logo}||"
@@ -2022,7 +2131,7 @@ with tab1:
                     res = requests.post(GOOGLE_SHEET_WEBAPP_URL, data=json.dumps(payload), headers={"Content-Type": "text/plain;charset=utf-8"}, timeout=30, allow_redirects=True)
                     res_json = res.json()
                     if res.status_code in [200, 302] and res_json.get("status") == "success":
-                        st.session_state["last_saved_msg"] = f"✅ '{player_name}' 선수의 데이터와 구단 로고가 성공적으로 {'수정' if edit_toggle else '저장'}되었습니다!"
+                        st.session_state["last_saved_msg"] = f"✅ '{player_name}' 선수의 15대 가중치 데이터와 구단 로고가 성공적으로 {'수정' if edit_toggle else '저장'}되었습니다!"
                         st.cache_data.clear()
                         st.session_state["current_form"] = default_form_template.copy()
                         st.session_state["form_key_id"] += 1
@@ -4436,11 +4545,11 @@ if show_manual_guide:
         """
         render_copyable_infographic(g_html, filename="guide_page7_tab7_club_ranking", height=640)
 # ==============================================================================
-# [PART 5] TAB 8: 순수 스탯 기반 자체 적정가 모델 (TM 0% 독립 · 도착리그 시세 보정 · 시트 자동 학습)
+# [PART 5] TAB 8: 순수 스탯 기반 자체 적정가 모델 (TM 0% 독립 · 15대 가중치 · 도착리그 시세 · 자동 학습)
 # ==============================================================================
 with tab8:
-    st.subheader("🧠 순수 스탯 기반 자체 적정가 분석 (TM 0% 독립 · 도착 리그 시세 반영 · 자동 학습)")
-    st.caption("유럽 4대 빅리그 표준(1.00x) 기준으로 선수의 '순수 스탯 원가'를 산출한 뒤, 이적할 리그의 자금력(EPL 1.18x 등)을 반영한 '현실 적정가'를 별도로 계산합니다.")
+    st.subheader("🧠 순수 스탯 기반 자체 적정가 분석 (TM 0% 독립 · 15대 가중치 · 도착 리그 시세 반영)")
+    st.caption("유럽 4대 빅리그 표준(1.00x) 기준으로 '순수 스탯 원가(멀티시즌·주발 포함)'를 산출한 뒤, 도착 리그 자금력·구단 규모·파는 구단 사정(라이벌/급매)을 반영한 '현실 시세 적정가'를 계산합니다.")
 
     # 0. 유럽 본토 4대 빅리그 표준 기준가 (1.00x 기준 · 만 유로) 및 보조 함수
     STATIC_POS_BASE_T8 = {
@@ -4532,14 +4641,14 @@ with tab8:
             sel_learn_yr_t8 = None
             learn_scope_lbl_t8 = "전체 시즌 누적 학습"
             st.write("")
-            st.caption("💡 시트 실거래에서 EPL/사우디 프리미엄을 걷어낸 순수 유럽 표준가로 자동 학습합니다.")
+            st.caption("💡 시트 실거래에서 EPL/사우디·라이벌/급매 프리미엄을 걷어낸 순수 유럽 표준가로 자동 학습합니다.")
         else:
             sel_learn_yr_t8 = None
             learn_scope_lbl_t8 = "고정 기본가"
             st.write("")
             st.caption("💡 시트 데이터 변동과 무관하게 동일한 유럽 표준 고정 기준가로 비교합니다.")
 
-    # 시트 실거래 데이터 역산 & 포지션별 표준 기준가 계산 (도착 리그 거품 제거 + 베이지안 점진적 혼합)
+    # 시트 실거래 데이터 역산 & 포지션별 표준 기준가 계산 (도착리그·파는구단·주발·멀티시즌 거품 제거)
     implied_buckets_t8 = {k: [] for k in STATIC_POS_BASE_T8.keys()}
     total_valid_deals_t8 = 0
 
@@ -4560,11 +4669,13 @@ with tab8:
                 if fee_h <= 0:
                     continue
 
-                p_bkt = _map_pos_bucket_t8(r_h.get("포지션", "CM"))
+                pos_raw_h = str(r_h.get("포지션", "CM"))
+                p_bkt = _map_pos_bucket_t8(pos_raw_h)
                 age_h = int(_safe_float_t8(find_val(rd_h, ["나이", "age"], 25), 25))
                 from_l_h = str(r_h.get("원소속리그", "프리미어리그")).strip()
                 to_l_h = str(r_h.get("이적팀리그", "")).strip()
                 tier_h = str(r_h.get("영입구단규모", "Tier 4")).strip()
+                notes_h = str(r_h.get("스카우팅메모", ""))
 
                 raw_lw_h = next((v for k, v in LEAGUE_WEIGHTS.items() if from_l_h and from_l_h in k), 0.85)
                 league_mult_h = raw_lw_h ** 1.90
@@ -4572,6 +4683,13 @@ with tab8:
                 dest_mult_h, _ = _get_dest_league_mult_t8(to_l_h)
                 cw_raw_h = next((v for k, v in CLUB_TIERS.items() if tier_h and tier_h in k), 1.00)
                 club_soft_h = 1.0 + (cw_raw_h - 1.0) * 0.50
+
+                sel_tag_h = extract_tag_from_notes(notes_h, "SELLER")
+                foot_tag_h = extract_tag_from_notes(notes_h, "FOOT")
+                multi_tag_h = extract_tag_from_notes(notes_h, "MULTI")
+                seller_w_h = next((v for k, v in SELLER_CONTEXT_WEIGHTS.items() if sel_tag_h and sel_tag_h in k), 1.00)
+                foot_w_h = get_foot_weight(foot_tag_h, pos_raw_h) if foot_tag_h else 1.00
+                multi_w_h = next((v for k, v in MULTI_SEASON_WEIGHTS.items() if multi_tag_h and multi_tag_h in k), 1.00)
 
                 rat_h = _safe_float_t8(find_val(rd_h, ["이전_FotMob평점", "직전_평점", "이전평점", "FotMob평점", "평점"], 7.00), 7.00)
                 if rat_h <= 0:
@@ -4583,8 +4701,7 @@ with tab8:
                 mins_mult_h = 1.04 if mins_h >= 2400 else (1.00 if mins_h >= 1600 else (0.86 if mins_h >= 900 else 0.68))
                 age_mult_h = _age_indep_curve_t8(age_h)
 
-                # 도착 리그 프리미엄(EPL 1.18x 등)과 구단 티어까지 함께 나눠 순수 표준 기준가 역산
-                denom_h = max(0.22, league_mult_h * rat_idx_h * mins_mult_h * age_mult_h * dest_mult_h * club_soft_h)
+                denom_h = max(0.22, league_mult_h * rat_idx_h * mins_mult_h * age_mult_h * dest_mult_h * club_soft_h * seller_w_h * foot_w_h * multi_w_h)
                 implied_base_h = max(500.0, min(7500.0, fee_h / denom_h))
                 implied_buckets_t8[p_bkt].append(implied_base_h)
                 total_valid_deals_t8 += 1
@@ -4593,7 +4710,7 @@ with tab8:
 
     LEARNED_POS_BASE_T8 = {}
     LEARNED_POS_META_T8 = {}
-    PRIOR_STRENGTH_T8 = 10.0  # 표본 10건일 때 시트 50% 반영, 30건일 때 75% 반영
+    PRIOR_STRENGTH_T8 = 10.0
 
     for p_k, static_v in STATIC_POS_BASE_T8.items():
         vals_k = implied_buckets_t8.get(p_k, [])
@@ -4621,10 +4738,10 @@ with tab8:
     base_std_val_t8 = base_meta_cur_t8["final"]
     base_diff_vs_static_t8 = base_std_val_t8 - base_meta_cur_t8["static"]
 
-    # 2. 출발 리그 난이도 보정 (EPL 1.00x / 라리가 0.85x / 포르투갈 0.62x / 벨기에 0.58x)
+    # 2. 출발 리그 난이도 보정
     league_tier_mult_t8 = round(raw_stat_league_w ** 1.90, 3)
 
-    # 3. 통합 퍼포먼스 지수 (이중 곱셈 방지: FotMob 평점 55% + 포지션 핵심 스탯 45% 가중 평균)
+    # 3. 통합 퍼포먼스 지수 (FotMob 평점 55% + 포지션 핵심 스탯 45%)
     cur_rating_t8 = float(st.session_state["f_rating"])
     rating_idx_t8 = round(max(0.55, min(2.10, 1.0 + (cur_rating_t8 - 6.95) * 1.05 + max(0.0, cur_rating_t8 - 7.35) * 0.75)), 3)
 
@@ -4660,19 +4777,19 @@ with tab8:
     # 5. 독립 나이 곡선
     age_indep_mult_t8 = _age_indep_curve_t8(player_age)
 
-    # 6. 계약·빅매치·부상·홈그로운·멀티포지션 컨텍스트 배율 (상한 1.20x)
-    raw_ctx_t8 = contract_w * stage_w * inj_w * reg_w * vers_w
-    context_mult_t8 = round(max(0.70, min(1.20, raw_ctx_t8)), 3)
+    # 6. 선수 컨텍스트 보정 (계약·빅매치·부상·HG·멀티포지션 + 주발 희소성 + 멀티시즌 검증도 · 상한 1.22x)
+    raw_ctx_t8 = contract_w * stage_w * inj_w * reg_w * vers_w * foot_w * multi_w
+    context_mult_t8 = round(max(0.68, min(1.22, raw_ctx_t8)), 3)
 
-    # [1단계 결과] 순수 스탯 원가 (유럽 4대 빅리그 표준가 · 사가는 리그 거품 제외)
+    # [1단계 결과] 순수 스탯 원가 (유럽 4대 빅리그 표준가 · 사가는/파는 구단 협상 거품 제외)
     intrinsic_pure_full = round(base_std_val_t8 * league_tier_mult_t8 * perf_combined_mult_t8 * mins_trust_mult_t8 * age_indep_mult_t8 * context_mult_t8, 1)
 
-    # 7. 도착 리그 시장 지수 (EPL 프리미엄 등) + 영입 구단 규모 소프트 보정
+    # 7. 거래 시장 환경 보정 (도착 리그 시세 × 영입 구단 규모 × 파는 구단 사정/라이벌 택스)
     dest_league_mult_t8, dest_league_desc_t8 = _get_dest_league_mult_t8(in_to_league_choice)
     club_tier_soft_t8 = round(1.0 + (club_w - 1.0) * 0.50, 3)
-    market_env_mult_t8 = round(dest_league_mult_t8 * club_tier_soft_t8, 3)
+    market_env_mult_t8 = round(dest_league_mult_t8 * club_tier_soft_t8 * seller_w, 3)
 
-    # [2단계 결과] 도착 리그 반영 현실 적정가 (이 리그·이 구단이 살 때의 현실 시세)
+    # [2단계 결과] 거래 환경 반영 현실 적정가
     intrinsic_market_full = round(intrinsic_pure_full * market_env_mult_t8, 1)
 
     intrinsic_pure_t8 = round(intrinsic_pure_full * 0.16, 1) if is_loan_type else intrinsic_pure_full
@@ -4681,14 +4798,13 @@ with tab8:
     pure_lbl_t8 = "🧠 순수 스탯 1년 원가" if is_loan_type else "🧠 순수 스탯 원가 (유럽 표준)"
     mkt_lbl_t8 = "🏟️ 도착 리그 1년 임대가" if is_loan_type else f"🏟️ {in_to_league_choice.split(' (')[0]} 시세 적정가"
 
-    # TM 시장가치는 '순수 스탯 원가'와 비교 / 실제 이적료는 '도착 리그 반영 적정가'와 비교
+    # TM 시장가치는 '순수 스탯 원가'와 비교 / 실제 이적료는 '도착 리그 반영 현실 적정가'와 비교
     tm_gap_val = tm_market_value - intrinsic_pure_full
     tm_gap_pct = (tm_gap_val / intrinsic_pure_full * 100.0) if intrinsic_pure_full > 0 else 0.0
 
     fee_gap_val = calc_actual_fee - intrinsic_market_t8
     fee_gap_pct = (fee_gap_val / intrinsic_market_t8 * 100.0) if intrinsic_market_t8 > 0 else 0.0
 
-    # TM 거품 / 저평가 판정 (순수 원가 대비)
     if tm_market_value <= 0:
         tm_verdict_t8, tm_v_col_t8 = "⚪ TM 가치 미입력", "#94A3B8"
     elif tm_gap_pct >= 25.0:
@@ -4698,7 +4814,6 @@ with tab8:
     else:
         tm_verdict_t8, tm_v_col_t8 = f"✅ 순수 원가·TM 일치 ({tm_gap_pct:+.1f}%)", "#38BDF8"
 
-    # 실제 이적료 대비 자체 평가 점수 (도착 리그 반영 현실 시세 기준 · 10점 만점)
     if is_fa:
         indep_score_t8 = 9.00
         fee_verdict_t8, fee_v_col_t8 = "💎 FA 무이적료 영입", "#10B981"
@@ -4731,16 +4846,17 @@ with tab8:
         if base_meta_cur_t8["n"] > 0 else
         "유럽 표준 고정가"
     )
-    dest_badge_txt_t8 = f"{dest_league_desc_t8} {dest_league_mult_t8:.2f}x · 구단 {club_tier_soft_t8:.2f}x"
+    seller_badge_part_t8 = f" · 매각 {seller_w:.2f}x" if abs(seller_w - 1.00) > 0.001 else ""
+    dest_badge_txt_t8 = f"{dest_league_desc_t8} {dest_league_mult_t8:.2f}x · 구단 {club_tier_soft_t8:.2f}x{seller_badge_part_t8}"
 
     tab8_board_html = f"""
     <div class="glass-panel" style="padding:18px 22px; margin-bottom:16px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px;">
         <div style="display:flex; align-items:center;">
             {hero_club_emblem_html}
             <div>
-                <div style="font-size:11px; font-weight:900; color:#A855F7; letter-spacing:1px;">TM-INDEPENDENT INTRINSIC & DESTINATION MARKET VALUATION · {learn_scope_lbl_t8}</div>
+                <div style="font-size:11px; font-weight:900; color:#A855F7; letter-spacing:1px;">TM-INDEPENDENT 15-FACTOR INTRINSIC & MARKET VALUATION · {learn_scope_lbl_t8}</div>
                 <div style="font-size:27px; font-weight:900; color:#FFFFFF; margin-top:2px;">🧠 {display_name} · 순수 스탯 & 리그 시세 자체 적정가</div>
-                <div style="font-size:13px; color:#94A3B8; margin-top:4px;">{route_with_logos_html} &nbsp;|&nbsp; 출발: <b style="color:#E2E8F0;">{selling_league.split(' (')[0]}</b> · 만 {player_age}세 · {pos_short} · ★{cur_rating_t8:.2f}</div>
+                <div style="font-size:13px; color:#94A3B8; margin-top:4px;">{route_with_logos_html} &nbsp;|&nbsp; 출발: <b style="color:#E2E8F0;">{selling_league.split(' (')[0]}</b> · 만 {player_age}세 · {pos_short} · {foot_short} · ★{cur_rating_t8:.2f}</div>
             </div>
         </div>
         <div>{donut_t8_score}</div>
@@ -4770,9 +4886,9 @@ with tab8:
     </div>
 
     <div class="glass-panel" style="padding:18px 20px; margin-bottom:16px;">
-        <div style="font-size:13.5px; font-weight:900; color:#C084FC; margin-bottom:12px;">📊 5대 밸류에이션 교차 비교 (순수 원가 · 도착 리그 시세가 · TM · 12대 모델 · 실제 이적료)</div>
+        <div style="font-size:13.5px; font-weight:900; color:#C084FC; margin-bottom:12px;">📊 5대 밸류에이션 교차 비교 (순수 원가 · 도착 리그 시세가 · TM · 15대 모델 · 실제 이적료)</div>
         <div style="margin-bottom:9px;">
-            <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;"><span style="color:#D8B4FE; font-weight:800;">{pure_lbl_t8} (TM 0% · 리그 거품 제외)</span><b style="color:#C084FC;">{fmt_tm_kor(intrinsic_pure_t8)}</b></div>
+            <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;"><span style="color:#D8B4FE; font-weight:800;">{pure_lbl_t8} (TM 0% · 협상 거품 제외)</span><b style="color:#C084FC;">{fmt_tm_kor(intrinsic_pure_t8)}</b></div>
             <div style="background:#090D16; height:10px; border-radius:5px; overflow:hidden; border:1px solid #1E293B;"><div style="width:{w_pure_t8}%; background:linear-gradient(90deg, #7E22CE, #C084FC); height:100%;"></div></div>
         </div>
         <div style="margin-bottom:9px;">
@@ -4784,7 +4900,7 @@ with tab8:
             <div style="background:#090D16; height:10px; border-radius:5px; overflow:hidden; border:1px solid #1E293B;"><div style="width:{w_tm_t8}%; background:linear-gradient(90deg, #475569, #94A3B8); height:100%;"></div></div>
         </div>
         <div style="margin-bottom:9px;">
-            <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;"><span style="color:#6EE7B7; font-weight:700;">💰 기존 12대 가중치 적정가 (TM 기반)</span><b style="color:#10B981;">{fmt_tm_kor(fair_value)}</b></div>
+            <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;"><span style="color:#6EE7B7; font-weight:700;">💰 기존 15대 가중치 적정가 (TM 기반)</span><b style="color:#10B981;">{fmt_tm_kor(fair_value)}</b></div>
             <div style="background:#090D16; height:10px; border-radius:5px; overflow:hidden; border:1px solid #1E293B;"><div style="width:{w_fair_t8}%; background:linear-gradient(90deg, #059669, #34D399); height:100%;"></div></div>
         </div>
         <div>
@@ -4793,11 +4909,11 @@ with tab8:
         </div>
     </div>
     """
-    render_copyable_infographic(tab8_board_html, filename=f"intrinsic_val_{display_name}", height=680)
+    render_copyable_infographic(tab8_board_html, filename=f"intrinsic_val_{display_name}", height=685)
 
-    c_exp1, c_exp2 = st.columns([1.15, 1.0])
+    c_exp1, c_exp2 = st.columns([1.18, 1.0])
     with c_exp1:
-        with st.expander("🔍 [산출 공식 상세] 순수 원가 ➔ 도착 리그 시세가 단계별 계산 내역", expanded=True):
+        with st.expander("🔍 [산출 공식 상세] 순수 원가 ➔ 거래 시세가 단계별 계산 내역", expanded=True):
             base_detail_str_t8 = (
                 f"{pos_short} ({learn_scope_lbl_t8} · 시트 {base_meta_cur_t8['n']}건 반영, 기본 대비 {base_diff_vs_static_t8:+.0f}만€)"
                 if base_meta_cur_t8["n"] > 0 else
@@ -4810,10 +4926,10 @@ with tab8:
                     "3. 통합 실력 지수 (평점 55% + 스탯 45%)",
                     "4. 출전 시간(주전 검증도) 보정",
                     "5. 독립 나이/포텐셜 곡선",
-                    "6. 계약·빅매치·부상·HG·멀티 (상한 1.20x)",
+                    "6. 계약·빅매치·부상·주발·멀티시즌 (상한 1.22x)",
                     "🟣 [1단계] 순수 스탯 원가 (유럽 표준)",
-                    "7. 도착 리그 시세 지수 & 영입 구단 규모",
-                    "🟡 [2단계] 도착 리그 반영 현실 적정가"
+                    "7. 도착 리그 시세 × 영입 구단 × 파는 구단 사정",
+                    "🟡 [2단계] 거래 환경 반영 현실 적정가"
                 ],
                 "적용 데이터": [
                     base_detail_str_t8,
@@ -4821,9 +4937,9 @@ with tab8:
                     f"평점 ★{cur_rating_t8:.2f} ({rating_idx_t8:.2f}x) · {stat_prod_desc_t8} ({stat_idx_t8:.2f}x)",
                     f"직전 시즌 {mins_t8:,}분 출전",
                     f"만 {player_age}세",
-                    f"계약 {contract_w:.2f} × 빅매치 {stage_w:.2f} × 부상 {inj_w:.2f} × HG {reg_w:.2f}",
-                    "TM 0% · 사가는 리그 거품 제외",
-                    f"{in_to_league_choice.split(' (')[0]} ({dest_league_mult_t8:.2f}x) × {buying_club_tier.split(':')[0]} ({club_tier_soft_t8:.2f}x)",
+                    f"계약 {contract_w:.2f} · 주발 {foot_w:.2f} · 멀티시즌 {multi_w:.2f} · 부상/빅매치/HG",
+                    "TM 0% · 협상/리그 거품 제외",
+                    f"{in_to_league_choice.split(' (')[0]} ({dest_league_mult_t8:.2f}x) × {buying_club_tier.split(':')[0]} ({club_tier_soft_t8:.2f}x) × {seller_short} ({seller_w:.2f}x)",
                     "실제 이적료와 비교하는 최종 기준가"
                 ],
                 "적용 배율 / 금액": [
