@@ -516,17 +516,19 @@ def get_auto_gemini_key():
     return DEFAULT_GEMINI_API_KEY.strip().strip('"').strip("'")
 
 def get_gemini_endpoint(api_key, model_name):
+    return f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+
+def get_gemini_headers(api_key):
     clean_key = str(api_key).strip().strip('"').strip("'")
-    if clean_key.startswith("AQ."):
-        return f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model_name}:generateContent?key={clean_key}"
-    return f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={clean_key}"
+    return {"Content-Type": "application/json", "x-goog-api-key": clean_key}
 
 def _probe_single_model(args):
     clean_key, m_name = args
     url = get_gemini_endpoint(clean_key, m_name)
+    headers = get_gemini_headers(clean_key)
     payload = {"contents": [{"role": "user", "parts": [{"text": "OK"}]}]}
     try:
-        r = requests.post(url, json=payload, timeout=10)
+        r = requests.post(url, headers=headers, json=payload, timeout=10)
         if r.status_code == 200 and "candidates" in r.json():
             return (m_name, True, "OK")
         err_msg = r.json().get("error", {}).get("message", "") if "application/json" in r.headers.get("Content-Type", "") else ""
@@ -545,6 +547,7 @@ def probe_all_gemini_models(api_key):
 
 def call_gemini_with_fallback(api_key, parts, use_search=False, preferred_model=""):
     clean_key = str(api_key).strip().strip('"').strip("'")
+    headers = get_gemini_headers(clean_key)
     working_list = st.session_state.get("working_gemini_models", [])
     base_order = working_list if working_list else GEMINI_MODEL_CANDIDATES
     models_to_try = ([preferred_model] if preferred_model else []) + [m for m in base_order if m != preferred_model]
@@ -554,7 +557,7 @@ def call_gemini_with_fallback(api_key, parts, use_search=False, preferred_model=
         payload = {"contents": [{"role": "user", "parts": parts}]}
         if use_search: payload["tools"] = [{"google_search": {}}]
         try:
-            r = requests.post(url, json=payload, timeout=45)
+            r = requests.post(url, headers=headers, json=payload, timeout=45)
             if r.status_code == 200:
                 cands = r.json().get("candidates", [])
                 if cands:
@@ -562,7 +565,7 @@ def call_gemini_with_fallback(api_key, parts, use_search=False, preferred_model=
                     if txt.strip(): return txt, m_name, None
             elif use_search and r.status_code == 400:
                 payload.pop("tools", None)
-                r2 = requests.post(url, json=payload, timeout=45)
+                r2 = requests.post(url, headers=headers, json=payload, timeout=45)
                 if r2.status_code == 200:
                     cands = r2.json().get("candidates", [])
                     if cands:
