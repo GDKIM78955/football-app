@@ -4436,74 +4436,77 @@ if show_manual_guide:
         """
         render_copyable_infographic(g_html, filename="guide_page7_tab7_club_ranking", height=640)
 # ==============================================================================
-# [PART 5] TAB 8: 순수 스탯 기반 자체 적정가 모델 (TM 시장가치 0% 독립 산출)
+# [PART 5] TAB 8: 순수 스탯 기반 자체 적정가 모델 (TM 0% 독립 · 이중계산 제거 밸런스 패치)
 # ==============================================================================
 with tab8:
     st.subheader("🧠 순수 스탯 기반 자체 적정가 분석 (TM 시장가치 0% 독립 모델)")
-    st.caption("1·2번 탭에 입력된 리그·포지션·나이·FotMob 스탯·계약 조건만으로 선수의 '순수 실력 몸값'을 독립 산출하여, TM 시장가치의 거품 여부와 실제 이적료의 가성비를 교차 검증합니다.")
+    st.caption("1·2번 탭에 입력된 원소속 리그·포지션·나이·FotMob 스탯·계약 조건만으로 선수의 '순수 실력 몸값'을 독립 산출합니다. (평점 55% + 핵심 스탯 45% 통합 지수 적용)")
 
-    # 1. 포지션별 EPL 주전 기준 앵커 몸값 (만 유로)
+    # 1. 포지션별 EPL 평균 주전 기준가 (만 유로)
     pos_base_map_t8 = {
         "ST/CF": 3200.0,
         "WG/CAM": 3000.0,
-        "CM/CDM": 2600.0,
-        "CB": 2400.0,
-        "RB/LB/WB": 2200.0,
+        "CM/CDM": 2800.0,
+        "CB": 2600.0,
+        "RB/LB/WB": 2400.0,
         "GK": 1800.0
     }
     pos_key_t8 = next((k for k in pos_base_map_t8 if k in main_position), "CM/CDM")
     base_epl_val_t8 = pos_base_map_t8[pos_key_t8]
 
-    # 2. 출발 리그 난이도 비선형 배율 (EPL 1.00 -> 1.00x / 라리가 0.92 -> 0.87x / 벨기에 0.75 -> 0.62x)
-    league_tier_mult_t8 = round(raw_stat_league_w ** 1.65, 3)
+    # 2. 출발 리그 난이도 보정 (EPL 1.00x / 라리가 0.85x / 포르투갈 0.62x / 벨기에 0.58x)
+    league_tier_mult_t8 = round(raw_stat_league_w ** 1.90, 3)
 
-    # 3. FotMob 평점 기반 퍼포먼스 배율 (2번 탭 최신 입력값 직접 연동)
+    # 3. 통합 퍼포먼스 지수 (이중 곱셈 방지: FotMob 평점 55% + 포지션 핵심 스탯 45% 가중 평균)
     cur_rating_t8 = float(st.session_state["f_rating"])
-    rating_mult_t8 = round(max(0.45, min(2.35, 1.0 + (cur_rating_t8 - 6.90) * 1.15 + max(0.0, cur_rating_t8 - 7.25) * 0.85)), 3)
+    rating_idx_t8 = round(max(0.55, min(2.10, 1.0 + (cur_rating_t8 - 6.95) * 1.05 + max(0.0, cur_rating_t8 - 7.35) * 0.75)), 3)
 
-    # 4. 포지션별 90분당 핵심 스탯 생산성 배율
     p90_t8 = max(1.0, st.session_state["f_mins"] / 90.0)
     if is_gk:
         gk_prev_t8 = float(st.session_state.get("f_gk_prevented", 0.0))
         gk_cs_t8 = int(st.session_state.get("f_gk_cs", 0))
-        stat_prod_mult_t8 = round(max(0.75, min(1.45, 1.0 + gk_prev_t8 * 0.045 + (gk_cs_t8 - 8) * 0.015)), 3)
+        stat_idx_t8 = round(max(0.70, min(1.80, 0.96 + gk_prev_t8 * 0.05 + (gk_cs_t8 - 9) * 0.015)), 3)
         stat_prod_desc_t8 = f"득점차단 {gk_prev_t8:+.2f} · 클린시트 {gk_cs_t8}회"
     elif any(k in main_position for k in ["ST/CF", "WG/CAM"]):
         p90_g_a_t8 = (st.session_state["f_goals"] + st.session_state["f_assists"]) / p90_t8
         p90_xg_xa_t8 = (st.session_state["f_xg"] + st.session_state["f_xa"]) / p90_t8
         comb_att_t8 = (p90_g_a_t8 * 0.45) + (p90_xg_xa_t8 * 0.55)
-        stat_prod_mult_t8 = round(max(0.65, min(1.65, 0.72 + comb_att_t8 * 0.88)), 3)
+        stat_idx_t8 = round(max(0.65, min(2.00, 0.78 + comb_att_t8 * 0.85)), 3)
         stat_prod_desc_t8 = f"90분당 공격P {p90_g_a_t8:.2f} · xG+xA {p90_xg_xa_t8:.2f}"
     else:
         pass_t8 = float(st.session_state.get("f_pass_pct", 85.0))
         duel_t8 = (float(st.session_state.get("f_duels_pct", 55.0)) + float(st.session_state.get("f_aerial_pct", 55.0))) / 2.0
         tkl_p90_t8 = normalize_tackle_input(st.session_state.get("f_tackles", 20)) / p90_t8
         ap_p90_t8 = (st.session_state["f_goals"] + st.session_state["f_assists"]) / p90_t8
-        stat_prod_mult_t8 = round(max(0.70, min(1.50, 0.85 + (pass_t8 - 82.0) * 0.012 + (duel_t8 - 55.0) * 0.010 + (tkl_p90_t8 - 1.2) * 0.08 + ap_p90_t8 * 0.35)), 3)
+        stat_idx_t8 = round(max(0.70, min(1.85, 0.92 + (pass_t8 - 83.0) * 0.012 + (duel_t8 - 55.0) * 0.010 + (tkl_p90_t8 - 1.2) * 0.08 + ap_p90_t8 * 0.65)), 3)
         stat_prod_desc_t8 = f"패스 {pass_t8:.1f}% · 경합 {duel_t8:.1f}% · 90분당 태클 {tkl_p90_t8:.2f}"
 
-    # 5. 출전 시간(표본 신뢰도) 보정
+    perf_combined_mult_t8 = round((rating_idx_t8 * 0.55) + (stat_idx_t8 * 0.45), 3)
+
+    # 4. 출전 시간(표본 신뢰도) 보정
     mins_t8 = int(st.session_state["f_mins"])
-    if mins_t8 >= 2400: mins_trust_mult_t8 = 1.06
+    if mins_t8 >= 2400: mins_trust_mult_t8 = 1.04
     elif mins_t8 >= 1600: mins_trust_mult_t8 = 1.00
-    elif mins_t8 >= 900: mins_trust_mult_t8 = 0.88
-    else: mins_trust_mult_t8 = 0.72
+    elif mins_t8 >= 900: mins_trust_mult_t8 = 0.86
+    else: mins_trust_mult_t8 = 0.68
 
-    # 6. 독립 나이 곡선 (TM을 안 쓰므로 나이/포텐셜 가중치를 직접 반영)
-    if player_age <= 20: age_indep_mult_t8 = 1.38
-    elif player_age <= 22: age_indep_mult_t8 = 1.26
-    elif player_age <= 24: age_indep_mult_t8 = 1.15
-    elif player_age <= 27: age_indep_mult_t8 = 1.02
-    elif player_age <= 29: age_indep_mult_t8 = 0.86
-    elif player_age <= 31: age_indep_mult_t8 = 0.68
-    elif player_age <= 33: age_indep_mult_t8 = 0.48
-    else: age_indep_mult_t8 = 0.32
+    # 5. 독립 나이 곡선 (포텐셜 · 전성기 · 에이징 커브)
+    if player_age <= 20: age_indep_mult_t8 = 1.28
+    elif player_age <= 22: age_indep_mult_t8 = 1.22
+    elif player_age <= 24: age_indep_mult_t8 = 1.14
+    elif player_age <= 27: age_indep_mult_t8 = 1.04
+    elif player_age <= 28: age_indep_mult_t8 = 0.98
+    elif player_age <= 30: age_indep_mult_t8 = 0.84
+    elif player_age <= 32: age_indep_mult_t8 = 0.64
+    elif player_age <= 34: age_indep_mult_t8 = 0.44
+    else: age_indep_mult_t8 = 0.30
 
-    # 7. 계약·빅매치·부상·홈그로운·멀티포지션 컨텍스트 배율
-    context_mult_t8 = round(contract_w * stage_w * inj_w * reg_w * vers_w, 3)
+    # 6. 계약·빅매치·부상·홈그로운·멀티포지션 컨텍스트 배율 (과도한 누적 방지 상한 1.20x)
+    raw_ctx_t8 = contract_w * stage_w * inj_w * reg_w * vers_w
+    context_mult_t8 = round(max(0.70, min(1.20, raw_ctx_t8)), 3)
 
     # 최종 순수 스탯 자체 적정가 산출
-    intrinsic_full_val = round(base_epl_val_t8 * league_tier_mult_t8 * rating_mult_t8 * stat_prod_mult_t8 * mins_trust_mult_t8 * age_indep_mult_t8 * context_mult_t8, 1)
+    intrinsic_full_val = round(base_epl_val_t8 * league_tier_mult_t8 * perf_combined_mult_t8 * mins_trust_mult_t8 * age_indep_mult_t8 * context_mult_t8, 1)
     intrinsic_val_t8 = round(intrinsic_full_val * 0.16, 1) if is_loan_type else intrinsic_full_val
     intrinsic_lbl_t8 = "🧠 순수 스탯 1년 임대가치" if is_loan_type else "🧠 순수 스탯 자체 적정가"
 
@@ -4558,7 +4561,7 @@ with tab8:
             <div>
                 <div style="font-size:11px; font-weight:900; color:#A855F7; letter-spacing:1px;">TM-INDEPENDENT PURE STAT INTRINSIC VALUATION</div>
                 <div style="font-size:27px; font-weight:900; color:#FFFFFF; margin-top:2px;">🧠 {display_name} · 순수 스탯 자체 적정가 리포트</div>
-                <div style="font-size:13px; color:#94A3B8; margin-top:4px;">{route_with_logos_html} &nbsp;|&nbsp; 만 {player_age}세 · {pos_short} · ★{cur_rating_t8:.2f} ({mins_t8:,}분)</div>
+                <div style="font-size:13px; color:#94A3B8; margin-top:4px;">{route_with_logos_html} &nbsp;|&nbsp; 출발: <b style="color:#E2E8F0;">{selling_league.split(' (')[0]}</b> · 만 {player_age}세 · {pos_short} · ★{cur_rating_t8:.2f}</div>
             </div>
         </div>
         <div>{donut_t8_score}</div>
@@ -4612,20 +4615,18 @@ with tab8:
     with st.expander("🔍 [산출 공식 상세] 순수 스탯 자체 적정가 단계별 계산 내역", expanded=True):
         df_indep_breakdown = pd.DataFrame({
             "산출 단계": [
-                "1. 포지션별 EPL 주전 기준가 (Base)",
+                "1. 포지션별 EPL 평균 주전 기준가 (Base)",
                 "2. 출발 리그 난이도 보정",
-                "3. FotMob 평균 평점 배율",
-                "4. 포지션 핵심 스탯 생산성",
-                "5. 출전 시간(주전 검증도) 보정",
-                "6. 독립 나이/포텐셜 곡선",
-                "7. 계약·빅매치·부상·HG·멀티 보정",
+                "3. 통합 실력 지수 (평점 55% + 스탯 45%)",
+                "4. 출전 시간(주전 검증도) 보정",
+                "5. 독립 나이/포텐셜 곡선",
+                "6. 계약·빅매치·부상·HG·멀티 보정 (상한 1.20x)",
                 "🎯 최종 순수 스탯 자체 적정가"
             ],
             "적용 데이터": [
                 f"{pos_short} (EPL 주전 평균)",
                 f"{selling_league.split(' (')[0]} (스탯 가중치 {raw_stat_league_w:.2f})",
-                f"FotMob ★{cur_rating_t8:.2f}",
-                stat_prod_desc_t8,
+                f"평점 ★{cur_rating_t8:.2f} ({rating_idx_t8:.2f}x) · {stat_prod_desc_t8} ({stat_idx_t8:.2f}x)",
                 f"직전 시즌 {mins_t8:,}분 출전",
                 f"만 {player_age}세",
                 f"계약 {contract_w:.2f} × 빅매치 {stage_w:.2f} × 부상 {inj_w:.2f} × HG {reg_w:.2f}",
@@ -4634,8 +4635,7 @@ with tab8:
             "적용 배율 / 금액": [
                 fmt_tm_kor(base_epl_val_t8),
                 f"{league_tier_mult_t8:.3f}x",
-                f"{rating_mult_t8:.3f}x",
-                f"{stat_prod_mult_t8:.3f}x",
+                f"{perf_combined_mult_t8:.3f}x",
                 f"{mins_trust_mult_t8:.2f}x",
                 f"{age_indep_mult_t8:.2f}x",
                 f"{context_mult_t8:.3f}x",
