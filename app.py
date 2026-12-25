@@ -4436,23 +4436,190 @@ if show_manual_guide:
         """
         render_copyable_infographic(g_html, filename="guide_page7_tab7_club_ranking", height=640)
 # ==============================================================================
-# [PART 5] TAB 8: 순수 스탯 기반 자체 적정가 모델 (TM 0% 독립 · 이중계산 제거 밸런스 패치)
+# [PART 5] TAB 8: 순수 스탯 기반 자체 적정가 모델 (TM 0% 독립 · 도착리그 시세 보정 · 시트 자동 학습)
 # ==============================================================================
 with tab8:
-    st.subheader("🧠 순수 스탯 기반 자체 적정가 분석 (TM 시장가치 0% 독립 모델)")
-    st.caption("1·2번 탭에 입력된 원소속 리그·포지션·나이·FotMob 스탯·계약 조건만으로 선수의 '순수 실력 몸값'을 독립 산출합니다. (평점 55% + 핵심 스탯 45% 통합 지수 적용)")
+    st.subheader("🧠 순수 스탯 기반 자체 적정가 분석 (TM 0% 독립 · 도착 리그 시세 반영 · 자동 학습)")
+    st.caption("유럽 4대 빅리그 표준(1.00x) 기준으로 선수의 '순수 스탯 원가'를 산출한 뒤, 이적할 리그의 자금력(EPL 1.18x 등)을 반영한 '현실 적정가'를 별도로 계산합니다.")
 
-    # 1. 포지션별 EPL 평균 주전 기준가 (만 유로)
-    pos_base_map_t8 = {
-        "ST/CF": 3200.0,
-        "WG/CAM": 3000.0,
-        "CM/CDM": 2800.0,
-        "CB": 2600.0,
-        "RB/LB/WB": 2400.0,
-        "GK": 1800.0
+    # 0. 유럽 본토 4대 빅리그 표준 기준가 (1.00x 기준 · 만 유로) 및 보조 함수
+    STATIC_POS_BASE_T8 = {
+        "ST/CF": 2750.0,
+        "WG/CAM": 2550.0,
+        "CM/CDM": 2400.0,
+        "CB": 2200.0,
+        "RB/LB/WB": 2050.0,
+        "GK": 1550.0
     }
-    pos_key_t8 = next((k for k in pos_base_map_t8 if k in main_position), "CM/CDM")
-    base_epl_val_t8 = pos_base_map_t8[pos_key_t8]
+
+    def _map_pos_bucket_t8(pos_str):
+        ps = str(pos_str)
+        if any(k in ps for k in ["ST", "CF", "스트라이커", "센터포워드"]): return "ST/CF"
+        if any(k in ps for k in ["WG", "CAM", "윙어", "공격형"]): return "WG/CAM"
+        if any(k in ps for k in ["CM", "CDM", "중앙", "수비형", "미드필더"]): return "CM/CDM"
+        if any(k in ps for k in ["RB", "LB", "WB", "풀백", "윙백"]): return "RB/LB/WB"
+        if any(k in ps for k in ["GK", "골키퍼"]): return "GK"
+        return "CB"
+
+    def _get_dest_league_mult_t8(league_str):
+        ls = str(league_str).strip()
+        if not ls:
+            return 1.00, "유럽 표준 시세"
+        if any(k in ls for k in ["프리미어리그", "EPL"]):
+            return 1.18, "EPL 자금력 프리미엄"
+        if any(k in ls for k in ["사우디", "SPL"]):
+            return 1.20, "사우디 오일머니 특수"
+        if any(k in ls for k in ["챔피언십", "포르투갈", "프리메이라", "에레디비시", "네덜란드", "벨기에", "주필러"]):
+            return 0.82, "유럽 중견 리그 시세"
+        if any(k in ls for k in ["브라질", "오스트리아", "2.", "라리가 2", "세군다", "세리에 B", "리그 2", "2부"]):
+            return 0.68, "중소/2부 리그 시세"
+        if any(k in ls for k in ["라리가", "분데스리가", "세리에 A", "리그 1"]):
+            return 1.00, "유럽 4대 빅리그 표준"
+        return 0.68, "기타 중소 리그 시세"
+
+    def _age_indep_curve_t8(age_v):
+        if age_v <= 20: return 1.28
+        if age_v <= 22: return 1.22
+        if age_v <= 24: return 1.14
+        if age_v <= 27: return 1.04
+        if age_v <= 28: return 0.98
+        if age_v <= 30: return 0.84
+        if age_v <= 32: return 0.64
+        if age_v <= 34: return 0.44
+        return 0.30
+
+    def _safe_float_t8(v, default=0.0):
+        try:
+            if pd.isnull(v): return default
+            s = str(v).replace(",", "").strip()
+            return float(s) if s not in ["", "nan", "None"] else default
+        except Exception:
+            return default
+
+    # 기준가 학습 모드 선택 UI (선수 변경 시에도 선택 상태 유지)
+    t8_m1, t8_m2 = st.columns([1.6, 1.4])
+    with t8_m1:
+        base_learn_mode_t8 = st.radio(
+            "📈 포지션 표준 기준가(Base) 산출 모드",
+            ["📊 전체 누적 자동 학습 (기본)", "📅 시즌별 전용 학습", "⚙️ 고정 기본가 (수동 기준)"],
+            index=0,
+            horizontal=True,
+            key="t8_base_mode_radio"
+        )
+
+    # 시즌 목록 추출 (시즌별 전용 학습용)
+    season_year_pool_t8 = []
+    if not history_df.empty and "이적시즌" in history_df.columns:
+        for sv in history_df["이적시즌"].dropna().astype(str).unique():
+            yr_tag = sv.strip().split(" ")[0]
+            if yr_tag and yr_tag not in season_year_pool_t8:
+                season_year_pool_t8.append(yr_tag)
+    curr_yr_tag_t8 = str(season_val).strip().split(" ")[0]
+    if curr_yr_tag_t8 and curr_yr_tag_t8 not in season_year_pool_t8:
+        season_year_pool_t8.insert(0, curr_yr_tag_t8)
+
+    with t8_m2:
+        if base_learn_mode_t8 == "📅 시즌별 전용 학습":
+            def_yr_idx_t8 = season_year_pool_t8.index(curr_yr_tag_t8) if curr_yr_tag_t8 in season_year_pool_t8 else 0
+            sel_learn_yr_t8 = st.selectbox(
+                "학습할 기준 시즌 연도 선택 (여름+겨울 통합 집계)",
+                season_year_pool_t8 if season_year_pool_t8 else ["26/27"],
+                index=def_yr_idx_t8,
+                key="t8_learn_season_sel"
+            )
+            learn_scope_lbl_t8 = f"{sel_learn_yr_t8} 시즌 전용"
+        elif base_learn_mode_t8 == "📊 전체 누적 자동 학습 (기본)":
+            sel_learn_yr_t8 = None
+            learn_scope_lbl_t8 = "전체 시즌 누적 학습"
+            st.write("")
+            st.caption("💡 시트 실거래에서 EPL/사우디 프리미엄을 걷어낸 순수 유럽 표준가로 자동 학습합니다.")
+        else:
+            sel_learn_yr_t8 = None
+            learn_scope_lbl_t8 = "고정 기본가"
+            st.write("")
+            st.caption("💡 시트 데이터 변동과 무관하게 동일한 유럽 표준 고정 기준가로 비교합니다.")
+
+    # 시트 실거래 데이터 역산 & 포지션별 표준 기준가 계산 (도착 리그 거품 제거 + 베이지안 점진적 혼합)
+    implied_buckets_t8 = {k: [] for k in STATIC_POS_BASE_T8.keys()}
+    total_valid_deals_t8 = 0
+
+    if base_learn_mode_t8 != "⚙️ 고정 기본가 (수동 기준)" and not history_df.empty and "선수명" in history_df.columns:
+        for _, r_h in history_df.iterrows():
+            try:
+                if sel_learn_yr_t8 is not None:
+                    r_season_str = str(r_h.get("이적시즌", "")).strip()
+                    if sel_learn_yr_t8 not in r_season_str:
+                        continue
+
+                ttype_h = str(r_h.get("이적형태", "일반 완전 이적"))
+                if ("FA" in ttype_h) or ("비공개" in ttype_h) or (("임대" in ttype_h) and ("의무" not in ttype_h)):
+                    continue
+
+                rd_h = r_h.to_dict()
+                fee_h = _safe_float_t8(find_val(rd_h, ["실제이적료", "이적료", "fee"], 0.0), 0.0)
+                if fee_h <= 0:
+                    continue
+
+                p_bkt = _map_pos_bucket_t8(r_h.get("포지션", "CM"))
+                age_h = int(_safe_float_t8(find_val(rd_h, ["나이", "age"], 25), 25))
+                from_l_h = str(r_h.get("원소속리그", "프리미어리그")).strip()
+                to_l_h = str(r_h.get("이적팀리그", "")).strip()
+                tier_h = str(r_h.get("영입구단규모", "Tier 4")).strip()
+
+                raw_lw_h = next((v for k, v in LEAGUE_WEIGHTS.items() if from_l_h and from_l_h in k), 0.85)
+                league_mult_h = raw_lw_h ** 1.90
+
+                dest_mult_h, _ = _get_dest_league_mult_t8(to_l_h)
+                cw_raw_h = next((v for k, v in CLUB_TIERS.items() if tier_h and tier_h in k), 1.00)
+                club_soft_h = 1.0 + (cw_raw_h - 1.0) * 0.50
+
+                rat_h = _safe_float_t8(find_val(rd_h, ["이전_FotMob평점", "직전_평점", "이전평점", "FotMob평점", "평점"], 7.00), 7.00)
+                if rat_h <= 0:
+                    rat_h = 7.00
+                rat_h = max(5.5, min(9.0, rat_h))
+                rat_idx_h = max(0.55, min(2.10, 1.0 + (rat_h - 6.95) * 1.05 + max(0.0, rat_h - 7.35) * 0.75))
+
+                mins_h = int(_safe_float_t8(find_val(rd_h, ["이전_출전시간", "직전_출전시간", "출전시간", "mins"], 2000), 2000))
+                mins_mult_h = 1.04 if mins_h >= 2400 else (1.00 if mins_h >= 1600 else (0.86 if mins_h >= 900 else 0.68))
+                age_mult_h = _age_indep_curve_t8(age_h)
+
+                # 도착 리그 프리미엄(EPL 1.18x 등)과 구단 티어까지 함께 나눠 순수 표준 기준가 역산
+                denom_h = max(0.22, league_mult_h * rat_idx_h * mins_mult_h * age_mult_h * dest_mult_h * club_soft_h)
+                implied_base_h = max(500.0, min(7500.0, fee_h / denom_h))
+                implied_buckets_t8[p_bkt].append(implied_base_h)
+                total_valid_deals_t8 += 1
+            except Exception:
+                continue
+
+    LEARNED_POS_BASE_T8 = {}
+    LEARNED_POS_META_T8 = {}
+    PRIOR_STRENGTH_T8 = 10.0  # 표본 10건일 때 시트 50% 반영, 30건일 때 75% 반영
+
+    for p_k, static_v in STATIC_POS_BASE_T8.items():
+        vals_k = implied_buckets_t8.get(p_k, [])
+        n_k = len(vals_k)
+        if base_learn_mode_t8 != "⚙️ 고정 기본가 (수동 기준)" and n_k > 0:
+            med_k = float(np.median(vals_k))
+            w_sheet_k = n_k / (n_k + PRIOR_STRENGTH_T8)
+            blended_k = round(static_v * (1.0 - w_sheet_k) + med_k * w_sheet_k, 1)
+        else:
+            med_k = None
+            w_sheet_k = 0.0
+            blended_k = static_v
+        LEARNED_POS_BASE_T8[p_k] = blended_k
+        LEARNED_POS_META_T8[p_k] = {
+            "static": static_v,
+            "n": n_k,
+            "median": med_k,
+            "w_sheet": w_sheet_k,
+            "final": blended_k
+        }
+
+    # 1. 포지션별 유럽 표준 기준가 (자동 학습 적용)
+    pos_key_t8 = next((k for k in STATIC_POS_BASE_T8 if k in main_position), "CM/CDM")
+    base_meta_cur_t8 = LEARNED_POS_META_T8[pos_key_t8]
+    base_std_val_t8 = base_meta_cur_t8["final"]
+    base_diff_vs_static_t8 = base_std_val_t8 - base_meta_cur_t8["static"]
 
     # 2. 출발 리그 난이도 보정 (EPL 1.00x / 라리가 0.85x / 포르투갈 0.62x / 벨기에 0.58x)
     league_tier_mult_t8 = round(raw_stat_league_w ** 1.90, 3)
@@ -4490,44 +4657,48 @@ with tab8:
     elif mins_t8 >= 900: mins_trust_mult_t8 = 0.86
     else: mins_trust_mult_t8 = 0.68
 
-    # 5. 독립 나이 곡선 (포텐셜 · 전성기 · 에이징 커브)
-    if player_age <= 20: age_indep_mult_t8 = 1.28
-    elif player_age <= 22: age_indep_mult_t8 = 1.22
-    elif player_age <= 24: age_indep_mult_t8 = 1.14
-    elif player_age <= 27: age_indep_mult_t8 = 1.04
-    elif player_age <= 28: age_indep_mult_t8 = 0.98
-    elif player_age <= 30: age_indep_mult_t8 = 0.84
-    elif player_age <= 32: age_indep_mult_t8 = 0.64
-    elif player_age <= 34: age_indep_mult_t8 = 0.44
-    else: age_indep_mult_t8 = 0.30
+    # 5. 독립 나이 곡선
+    age_indep_mult_t8 = _age_indep_curve_t8(player_age)
 
-    # 6. 계약·빅매치·부상·홈그로운·멀티포지션 컨텍스트 배율 (과도한 누적 방지 상한 1.20x)
+    # 6. 계약·빅매치·부상·홈그로운·멀티포지션 컨텍스트 배율 (상한 1.20x)
     raw_ctx_t8 = contract_w * stage_w * inj_w * reg_w * vers_w
     context_mult_t8 = round(max(0.70, min(1.20, raw_ctx_t8)), 3)
 
-    # 최종 순수 스탯 자체 적정가 산출
-    intrinsic_full_val = round(base_epl_val_t8 * league_tier_mult_t8 * perf_combined_mult_t8 * mins_trust_mult_t8 * age_indep_mult_t8 * context_mult_t8, 1)
-    intrinsic_val_t8 = round(intrinsic_full_val * 0.16, 1) if is_loan_type else intrinsic_full_val
-    intrinsic_lbl_t8 = "🧠 순수 스탯 1년 임대가치" if is_loan_type else "🧠 순수 스탯 자체 적정가"
+    # [1단계 결과] 순수 스탯 원가 (유럽 4대 빅리그 표준가 · 사가는 리그 거품 제외)
+    intrinsic_pure_full = round(base_std_val_t8 * league_tier_mult_t8 * perf_combined_mult_t8 * mins_trust_mult_t8 * age_indep_mult_t8 * context_mult_t8, 1)
 
-    # TM 시장가치 및 실제 이적료와 괴리율 비교
-    tm_gap_val = tm_market_value - intrinsic_full_val
-    tm_gap_pct = (tm_gap_val / intrinsic_full_val * 100.0) if intrinsic_full_val > 0 else 0.0
+    # 7. 도착 리그 시장 지수 (EPL 프리미엄 등) + 영입 구단 규모 소프트 보정
+    dest_league_mult_t8, dest_league_desc_t8 = _get_dest_league_mult_t8(in_to_league_choice)
+    club_tier_soft_t8 = round(1.0 + (club_w - 1.0) * 0.50, 3)
+    market_env_mult_t8 = round(dest_league_mult_t8 * club_tier_soft_t8, 3)
 
-    fee_gap_val = calc_actual_fee - intrinsic_val_t8
-    fee_gap_pct = (fee_gap_val / intrinsic_val_t8 * 100.0) if intrinsic_val_t8 > 0 else 0.0
+    # [2단계 결과] 도착 리그 반영 현실 적정가 (이 리그·이 구단이 살 때의 현실 시세)
+    intrinsic_market_full = round(intrinsic_pure_full * market_env_mult_t8, 1)
 
-    # TM 거품 / 저평가 판정
+    intrinsic_pure_t8 = round(intrinsic_pure_full * 0.16, 1) if is_loan_type else intrinsic_pure_full
+    intrinsic_market_t8 = round(intrinsic_market_full * 0.16, 1) if is_loan_type else intrinsic_market_full
+
+    pure_lbl_t8 = "🧠 순수 스탯 1년 원가" if is_loan_type else "🧠 순수 스탯 원가 (유럽 표준)"
+    mkt_lbl_t8 = "🏟️ 도착 리그 1년 임대가" if is_loan_type else f"🏟️ {in_to_league_choice.split(' (')[0]} 시세 적정가"
+
+    # TM 시장가치는 '순수 스탯 원가'와 비교 / 실제 이적료는 '도착 리그 반영 적정가'와 비교
+    tm_gap_val = tm_market_value - intrinsic_pure_full
+    tm_gap_pct = (tm_gap_val / intrinsic_pure_full * 100.0) if intrinsic_pure_full > 0 else 0.0
+
+    fee_gap_val = calc_actual_fee - intrinsic_market_t8
+    fee_gap_pct = (fee_gap_val / intrinsic_market_t8 * 100.0) if intrinsic_market_t8 > 0 else 0.0
+
+    # TM 거품 / 저평가 판정 (순수 원가 대비)
     if tm_market_value <= 0:
         tm_verdict_t8, tm_v_col_t8 = "⚪ TM 가치 미입력", "#94A3B8"
     elif tm_gap_pct >= 25.0:
-        tm_verdict_t8, tm_v_col_t8 = f"⚠️ TM 고평가/거품 주의 (+{tm_gap_pct:.1f}%)", "#FB7185"
+        tm_verdict_t8, tm_v_col_t8 = f"⚠️ 순수 원가 대비 TM 거품 (+{tm_gap_pct:.1f}%)", "#FB7185"
     elif tm_gap_pct <= -20.0:
-        tm_verdict_t8, tm_v_col_t8 = f"💎 TM 저평가 숨은 원석 ({tm_gap_pct:.1f}%)", "#10B981"
+        tm_verdict_t8, tm_v_col_t8 = f"💎 순수 원가 대비 TM 저평가 ({tm_gap_pct:.1f}%)", "#10B981"
     else:
-        tm_verdict_t8, tm_v_col_t8 = f"✅ TM·스탯 가치 일치 ({tm_gap_pct:+.1f}%)", "#38BDF8"
+        tm_verdict_t8, tm_v_col_t8 = f"✅ 순수 원가·TM 일치 ({tm_gap_pct:+.1f}%)", "#38BDF8"
 
-    # 실제 이적료 대비 자체 평가 점수 (10점 만점)
+    # 실제 이적료 대비 자체 평가 점수 (도착 리그 반영 현실 시세 기준 · 10점 만점)
     if is_fa:
         indep_score_t8 = 9.00
         fee_verdict_t8, fee_v_col_t8 = "💎 FA 무이적료 영입", "#10B981"
@@ -4541,26 +4712,34 @@ with tab8:
         mult_dir_t8 = 1.0 if is_out_trade else -1.0
         indep_score_t8 = round(max(1.00, min(10.00, 7.50 + max(-3.5, min(2.5, mult_dir_t8 * (fee_gap_pct / 22.0))))), 2)
         if abs(fee_gap_pct) <= 10.0:
-            fee_verdict_t8, fee_v_col_t8 = f"⚖️ 자체 적정가 부합 ({fee_gap_pct:+.1f}%)", "#38BDF8"
+            fee_verdict_t8, fee_v_col_t8 = f"⚖️ 리그 시세 부합 ({fee_gap_pct:+.1f}%)", "#38BDF8"
         elif fee_gap_pct > 10.0:
-            fee_verdict_t8, fee_v_col_t8 = f"⚠️ 자체 기준 {'고가 매각' if is_out_trade else '오버페이'} (+{fee_gap_pct:.1f}%)", "#10B981" if is_out_trade else "#FB7185"
+            fee_verdict_t8, fee_v_col_t8 = f"⚠️ 시세 대비 {'고가 매각' if is_out_trade else '오버페이'} (+{fee_gap_pct:.1f}%)", "#10B981" if is_out_trade else "#FB7185"
         else:
-            fee_verdict_t8, fee_v_col_t8 = f"💎 자체 기준 {'헐값 매각' if is_out_trade else '초가성비 영입'} ({fee_gap_pct:.1f}%)", "#FB7185" if is_out_trade else "#10B981"
+            fee_verdict_t8, fee_v_col_t8 = f"💎 시세 대비 {'헐값 매각' if is_out_trade else '초가성비 영입'} ({fee_gap_pct:.1f}%)", "#FB7185" if is_out_trade else "#10B981"
 
     donut_t8_score = build_svg_donut_ring(indep_score_t8, 10.0, fee_v_col_t8, "자체 모델 평점", size=108)
-    max_bar_t8 = max([intrinsic_val_t8, tm_market_value, fair_value, calc_actual_fee, 1000.0]) * 1.15
-    w_indep_t8 = min(100, int(intrinsic_val_t8 / max_bar_t8 * 100))
+    max_bar_t8 = max([intrinsic_pure_t8, intrinsic_market_t8, tm_market_value, fair_value, calc_actual_fee, 1000.0]) * 1.15
+    w_pure_t8 = min(100, int(intrinsic_pure_t8 / max_bar_t8 * 100))
+    w_mkt_t8 = min(100, int(intrinsic_market_t8 / max_bar_t8 * 100))
     w_tm_t8 = min(100, int(tm_market_value / max_bar_t8 * 100))
     w_fair_t8 = min(100, int(fair_value / max_bar_t8 * 100))
     w_act_t8 = min(100, int(calc_actual_fee / max_bar_t8 * 100))
+
+    learn_badge_txt_t8 = (
+        f"시트 {base_meta_cur_t8['n']}건 학습 ({int(round(base_meta_cur_t8['w_sheet']*100))}% 반영)"
+        if base_meta_cur_t8["n"] > 0 else
+        "유럽 표준 고정가"
+    )
+    dest_badge_txt_t8 = f"{dest_league_desc_t8} {dest_league_mult_t8:.2f}x · 구단 {club_tier_soft_t8:.2f}x"
 
     tab8_board_html = f"""
     <div class="glass-panel" style="padding:18px 22px; margin-bottom:16px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px;">
         <div style="display:flex; align-items:center;">
             {hero_club_emblem_html}
             <div>
-                <div style="font-size:11px; font-weight:900; color:#A855F7; letter-spacing:1px;">TM-INDEPENDENT PURE STAT INTRINSIC VALUATION</div>
-                <div style="font-size:27px; font-weight:900; color:#FFFFFF; margin-top:2px;">🧠 {display_name} · 순수 스탯 자체 적정가 리포트</div>
+                <div style="font-size:11px; font-weight:900; color:#A855F7; letter-spacing:1px;">TM-INDEPENDENT INTRINSIC & DESTINATION MARKET VALUATION · {learn_scope_lbl_t8}</div>
+                <div style="font-size:27px; font-weight:900; color:#FFFFFF; margin-top:2px;">🧠 {display_name} · 순수 스탯 & 리그 시세 자체 적정가</div>
                 <div style="font-size:13px; color:#94A3B8; margin-top:4px;">{route_with_logos_html} &nbsp;|&nbsp; 출발: <b style="color:#E2E8F0;">{selling_league.split(' (')[0]}</b> · 만 {player_age}세 · {pos_short} · ★{cur_rating_t8:.2f}</div>
             </div>
         </div>
@@ -4569,79 +4748,130 @@ with tab8:
 
     <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:12px; margin-bottom:16px;">
         <div class="kpi-card" style="border-top:3px solid #A855F7;">
-            <div style="font-size:11px; color:#D8B4FE; font-weight:700;">{intrinsic_lbl_t8}</div>
-            <div style="font-size:20px; font-weight:900; color:#C084FC; margin-top:4px;">{fmt_tm_kor(intrinsic_val_t8, multiline=True)}</div>
-            <div style="font-size:11px; color:#64748B; margin-top:2px;">{format_currency_desc(intrinsic_val_t8).split(' | ')[0]}</div>
+            <div style="font-size:11px; color:#D8B4FE; font-weight:700;">{pure_lbl_t8}</div>
+            <div style="font-size:20px; font-weight:900; color:#C084FC; margin-top:4px;">{fmt_tm_kor(intrinsic_pure_t8, multiline=True)}</div>
+            <div style="font-size:10.5px; color:#A78BFA; margin-top:2px;">{learn_badge_txt_t8}</div>
+        </div>
+        <div class="kpi-card" style="border-top:3px solid #F59E0B;">
+            <div style="font-size:11px; color:#FCD34D; font-weight:700;">{mkt_lbl_t8}</div>
+            <div style="font-size:20px; font-weight:900; color:#FBBF24; margin-top:4px;">{fmt_tm_kor(intrinsic_market_t8, multiline=True)}</div>
+            <div style="font-size:10.5px; color:#FDE68A; margin-top:2px;">{dest_badge_txt_t8}</div>
         </div>
         <div class="kpi-card" style="border-top:3px solid #64748B;">
-            <div style="font-size:11px; color:#94A3B8; font-weight:700;">🌐 TM 시장가치 (비교군)</div>
+            <div style="font-size:11px; color:#94A3B8; font-weight:700;">🌐 TM 시장가치 (원가 비교)</div>
             <div style="font-size:20px; font-weight:900; color:#F8FAFC; margin-top:4px;">{fmt_tm_kor(tm_market_value, multiline=True)}</div>
-            <div style="font-size:11px; color:{tm_v_col_t8}; font-weight:800; margin-top:2px;">{tm_verdict_t8}</div>
-        </div>
-        <div class="kpi-card" style="border-top:3px solid #10B981;">
-            <div style="font-size:11px; color:#6EE7B7; font-weight:700;">💰 기존 12대 모델 적정가</div>
-            <div style="font-size:20px; font-weight:900; color:#10B981; margin-top:4px;">{fmt_tm_kor(fair_value, multiline=True)}</div>
-            <div style="font-size:11px; color:#64748B; margin-top:2px;">TM 기반 가중치 합산</div>
+            <div style="font-size:10.5px; color:{tm_v_col_t8}; font-weight:800; margin-top:2px;">{tm_verdict_t8}</div>
         </div>
         <div class="kpi-card" style="border-top:3px solid #38BDF8;">
-            <div style="font-size:11px; color:#7DD3FC; font-weight:700;">🏷️ 실제 거래 금액</div>
+            <div style="font-size:11px; color:#7DD3FC; font-weight:700;">🏷️ 실제 거래 금액 (시세 비교)</div>
             <div style="font-size:20px; font-weight:900; color:#38BDF8; margin-top:4px;">{fmt_tm_kor(calc_actual_fee, multiline=True)}</div>
-            <div style="font-size:11px; color:{fee_v_col_t8}; font-weight:800; margin-top:2px;">{fee_verdict_t8}</div>
+            <div style="font-size:10.5px; color:{fee_v_col_t8}; font-weight:800; margin-top:2px;">{fee_verdict_t8}</div>
         </div>
     </div>
 
     <div class="glass-panel" style="padding:18px 20px; margin-bottom:16px;">
-        <div style="font-size:13.5px; font-weight:900; color:#C084FC; margin-bottom:12px;">📊 4대 밸류에이션 교차 비교 (자체 스탯 가치 vs TM vs 12대 모델 vs 실제 이적료)</div>
-        <div style="margin-bottom:10px;">
-            <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;"><span style="color:#D8B4FE; font-weight:800;">{intrinsic_lbl_t8} (TM 0%)</span><b style="color:#C084FC;">{fmt_tm_kor(intrinsic_val_t8)}</b></div>
-            <div style="background:#090D16; height:11px; border-radius:6px; overflow:hidden; border:1px solid #1E293B;"><div style="width:{w_indep_t8}%; background:linear-gradient(90deg, #7E22CE, #C084FC); height:100%;"></div></div>
+        <div style="font-size:13.5px; font-weight:900; color:#C084FC; margin-bottom:12px;">📊 5대 밸류에이션 교차 비교 (순수 원가 · 도착 리그 시세가 · TM · 12대 모델 · 실제 이적료)</div>
+        <div style="margin-bottom:9px;">
+            <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;"><span style="color:#D8B4FE; font-weight:800;">{pure_lbl_t8} (TM 0% · 리그 거품 제외)</span><b style="color:#C084FC;">{fmt_tm_kor(intrinsic_pure_t8)}</b></div>
+            <div style="background:#090D16; height:10px; border-radius:5px; overflow:hidden; border:1px solid #1E293B;"><div style="width:{w_pure_t8}%; background:linear-gradient(90deg, #7E22CE, #C084FC); height:100%;"></div></div>
         </div>
-        <div style="margin-bottom:10px;">
+        <div style="margin-bottom:9px;">
+            <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;"><span style="color:#FCD34D; font-weight:800;">{mkt_lbl_t8} ({dest_badge_txt_t8})</span><b style="color:#FBBF24;">{fmt_tm_kor(intrinsic_market_t8)}</b></div>
+            <div style="background:#090D16; height:10px; border-radius:5px; overflow:hidden; border:1px solid #1E293B;"><div style="width:{w_mkt_t8}%; background:linear-gradient(90deg, #D97706, #FBBF24); height:100%;"></div></div>
+        </div>
+        <div style="margin-bottom:9px;">
             <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;"><span style="color:#94A3B8; font-weight:700;">🌐 TM 시장가치</span><b style="color:#F8FAFC;">{fmt_tm_kor(tm_market_value)} ({tm_verdict_t8})</b></div>
-            <div style="background:#090D16; height:11px; border-radius:6px; overflow:hidden; border:1px solid #1E293B;"><div style="width:{w_tm_t8}%; background:linear-gradient(90deg, #475569, #94A3B8); height:100%;"></div></div>
+            <div style="background:#090D16; height:10px; border-radius:5px; overflow:hidden; border:1px solid #1E293B;"><div style="width:{w_tm_t8}%; background:linear-gradient(90deg, #475569, #94A3B8); height:100%;"></div></div>
         </div>
-        <div style="margin-bottom:10px;">
-            <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;"><span style="color:#6EE7B7; font-weight:700;">💰 기존 12대 가중치 적정가</span><b style="color:#10B981;">{fmt_tm_kor(fair_value)}</b></div>
-            <div style="background:#090D16; height:11px; border-radius:6px; overflow:hidden; border:1px solid #1E293B;"><div style="width:{w_fair_t8}%; background:linear-gradient(90deg, #059669, #34D399); height:100%;"></div></div>
+        <div style="margin-bottom:9px;">
+            <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;"><span style="color:#6EE7B7; font-weight:700;">💰 기존 12대 가중치 적정가 (TM 기반)</span><b style="color:#10B981;">{fmt_tm_kor(fair_value)}</b></div>
+            <div style="background:#090D16; height:10px; border-radius:5px; overflow:hidden; border:1px solid #1E293B;"><div style="width:{w_fair_t8}%; background:linear-gradient(90deg, #059669, #34D399); height:100%;"></div></div>
         </div>
         <div>
             <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;"><span style="color:#7DD3FC; font-weight:700;">🏷️ 실제 이적료</span><b style="color:#38BDF8;">{fmt_tm_kor(calc_actual_fee)} ({fee_verdict_t8})</b></div>
-            <div style="background:#090D16; height:11px; border-radius:6px; overflow:hidden; border:1px solid #1E293B;"><div style="width:{w_act_t8}%; background:linear-gradient(90deg, #0284C7, #38BDF8); height:100%;"></div></div>
+            <div style="background:#090D16; height:10px; border-radius:5px; overflow:hidden; border:1px solid #1E293B;"><div style="width:{w_act_t8}%; background:linear-gradient(90deg, #0284C7, #38BDF8); height:100%;"></div></div>
         </div>
     </div>
     """
-    render_copyable_infographic(tab8_board_html, filename=f"intrinsic_val_{display_name}", height=620)
+    render_copyable_infographic(tab8_board_html, filename=f"intrinsic_val_{display_name}", height=680)
 
-    with st.expander("🔍 [산출 공식 상세] 순수 스탯 자체 적정가 단계별 계산 내역", expanded=True):
-        df_indep_breakdown = pd.DataFrame({
-            "산출 단계": [
-                "1. 포지션별 EPL 평균 주전 기준가 (Base)",
-                "2. 출발 리그 난이도 보정",
-                "3. 통합 실력 지수 (평점 55% + 스탯 45%)",
-                "4. 출전 시간(주전 검증도) 보정",
-                "5. 독립 나이/포텐셜 곡선",
-                "6. 계약·빅매치·부상·HG·멀티 보정 (상한 1.20x)",
-                "🎯 최종 순수 스탯 자체 적정가"
-            ],
-            "적용 데이터": [
-                f"{pos_short} (EPL 주전 평균)",
-                f"{selling_league.split(' (')[0]} (스탯 가중치 {raw_stat_league_w:.2f})",
-                f"평점 ★{cur_rating_t8:.2f} ({rating_idx_t8:.2f}x) · {stat_prod_desc_t8} ({stat_idx_t8:.2f}x)",
-                f"직전 시즌 {mins_t8:,}분 출전",
-                f"만 {player_age}세",
-                f"계약 {contract_w:.2f} × 빅매치 {stage_w:.2f} × 부상 {inj_w:.2f} × HG {reg_w:.2f}",
-                "TM 시장가치 0% 반영 순수 산출"
-            ],
-            "적용 배율 / 금액": [
-                fmt_tm_kor(base_epl_val_t8),
-                f"{league_tier_mult_t8:.3f}x",
-                f"{perf_combined_mult_t8:.3f}x",
-                f"{mins_trust_mult_t8:.2f}x",
-                f"{age_indep_mult_t8:.2f}x",
-                f"{context_mult_t8:.3f}x",
-                f"✨ {fmt_tm_kor(intrinsic_val_t8)}"
-            ]
-        })
-        st.table(df_indep_breakdown)
+    c_exp1, c_exp2 = st.columns([1.15, 1.0])
+    with c_exp1:
+        with st.expander("🔍 [산출 공식 상세] 순수 원가 ➔ 도착 리그 시세가 단계별 계산 내역", expanded=True):
+            base_detail_str_t8 = (
+                f"{pos_short} ({learn_scope_lbl_t8} · 시트 {base_meta_cur_t8['n']}건 반영, 기본 대비 {base_diff_vs_static_t8:+.0f}만€)"
+                if base_meta_cur_t8["n"] > 0 else
+                f"{pos_short} (유럽 4대 빅리그 표준 고정가)"
+            )
+            df_indep_breakdown = pd.DataFrame({
+                "산출 단계": [
+                    "1. 포지션별 유럽 표준 기준가 (자동 학습)",
+                    "2. 출발 리그 난이도 보정",
+                    "3. 통합 실력 지수 (평점 55% + 스탯 45%)",
+                    "4. 출전 시간(주전 검증도) 보정",
+                    "5. 독립 나이/포텐셜 곡선",
+                    "6. 계약·빅매치·부상·HG·멀티 (상한 1.20x)",
+                    "🟣 [1단계] 순수 스탯 원가 (유럽 표준)",
+                    "7. 도착 리그 시세 지수 & 영입 구단 규모",
+                    "🟡 [2단계] 도착 리그 반영 현실 적정가"
+                ],
+                "적용 데이터": [
+                    base_detail_str_t8,
+                    f"{selling_league.split(' (')[0]} (스탯 가중치 {raw_stat_league_w:.2f})",
+                    f"평점 ★{cur_rating_t8:.2f} ({rating_idx_t8:.2f}x) · {stat_prod_desc_t8} ({stat_idx_t8:.2f}x)",
+                    f"직전 시즌 {mins_t8:,}분 출전",
+                    f"만 {player_age}세",
+                    f"계약 {contract_w:.2f} × 빅매치 {stage_w:.2f} × 부상 {inj_w:.2f} × HG {reg_w:.2f}",
+                    "TM 0% · 사가는 리그 거품 제외",
+                    f"{in_to_league_choice.split(' (')[0]} ({dest_league_mult_t8:.2f}x) × {buying_club_tier.split(':')[0]} ({club_tier_soft_t8:.2f}x)",
+                    "실제 이적료와 비교하는 최종 기준가"
+                ],
+                "적용 배율 / 금액": [
+                    fmt_tm_kor(base_std_val_t8),
+                    f"{league_tier_mult_t8:.3f}x",
+                    f"{perf_combined_mult_t8:.3f}x",
+                    f"{mins_trust_mult_t8:.2f}x",
+                    f"{age_indep_mult_t8:.2f}x",
+                    f"{context_mult_t8:.3f}x",
+                    f"🟣 {fmt_tm_kor(intrinsic_pure_t8)}",
+                    f"{market_env_mult_t8:.3f}x",
+                    f"✨ {fmt_tm_kor(intrinsic_market_t8)}"
+                ]
+            })
+            st.table(df_indep_breakdown)
+
+    with c_exp2:
+        with st.expander(f"📚 [실시간 시세 학습판] 포지션별 유럽 표준 기준가 ({learn_scope_lbl_t8} · 총 {total_valid_deals_t8}건)", expanded=True):
+            pos_rows_t8 = []
+            for p_k in STATIC_POS_BASE_T8.keys():
+                m_k = LEARNED_POS_META_T8[p_k]
+                pos_rows_t8.append({
+                    "포지션": f"👉 {p_k}" if p_k == pos_key_t8 else p_k,
+                    "유럽 표준가": fmt_tm_kor(m_k["static"]),
+                    "학습 표본": f"{m_k['n']}건",
+                    "시트 역산가": fmt_tm_kor(m_k["median"]) if m_k["median"] is not None else "-",
+                    "시트 비중": f"{int(round(m_k['w_sheet'] * 100))}%",
+                    "최종 표준가": fmt_tm_kor(m_k["final"])
+                })
+            st.table(pd.DataFrame(pos_rows_t8))
+
+        with st.expander("🌍 도착 리그별 시장 프리미엄 지수표 (참고용)", expanded=False):
+            st.table(pd.DataFrame({
+                "도착 리그 그룹 (사가는 리그)": [
+                    "잉글랜드 프리미어리그 (EPL)",
+                    "사우디 프로리그 (SPL)",
+                    "라리가 · 분데스리가 · 세리에 A · 리그 1",
+                    "챔피언십 · 포르투갈 · 네덜란드 · 벨기에",
+                    "기타 중소 리그 · 2부 리그"
+                ],
+                "시장 지수": ["1.18x", "1.20x", "1.00x (표준)", "0.82x", "0.68x"],
+                "비고": [
+                    "중계권 자금력 · EPL 택스 반영",
+                    "오일머니 특수 프리미엄 반영",
+                    "유럽 본토 안정 시장 기준선",
+                    "셀링 위주 중견 리그 지출 한계",
+                    "중소/2부 리그 이적료 상한"
+                ]
+            }))
 
 _part5_end = True
