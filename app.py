@@ -1,5 +1,5 @@
 # ==============================================================================
-# [PART 1-A] 기본 설정 · 로고/SVG 엔진 · 밸런스 패치 · 15개 AI 모델 병렬 자동탐색
+# [PART 1-A] 기본 설정 · 로고/SVG 엔진 · 밸런스 패치 · 실시간 AI 모델 자동 조회·탐색
 # ==============================================================================
 import streamlit as st
 import streamlit.components.v1 as components
@@ -487,25 +487,18 @@ def render_copyable_infographic(card_inner_html, filename="scouting_infographic"
         </script></body></html>"""
     components.html(full_doc, height=height, scrolling=True)
 
-# ================= [AI 자동화 엔진] 15개 모델 병렬 탐색 · 최우선 자동선택 · 차선 폴백 =================
+# ================= [AI 자동화 엔진] 구글 서버 실시간 모델 목록 조회 · 병렬 테스트 · 자동 폴백 =================
 DEFAULT_GEMINI_API_KEY = ""  # 로컬 전용 자동 키 입력칸 (Streamlit Cloud 배포 시 비워두고 Secrets 사용)
 
-GEMINI_MODEL_CANDIDATES = [
+FALLBACK_MODEL_CANDIDATES = [
+    "gemini-flash-latest",
+    "gemini-pro-latest",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.0-flash",
     "gemini-2.5-flash",
     "gemini-2.5-pro",
-    "gemini-2.5-flash-lite",
-    "gemini-2.5-flash-preview-05-20",
-    "gemini-2.0-flash",
-    "gemini-2.0-flash-001",
-    "gemini-2.0-flash-lite",
-    "gemini-2.0-flash-lite-001",
-    "gemini-2.0-flash-exp",
-    "gemini-2.0-pro-exp-02-05",
-    "gemini-1.5-flash",
-    "gemini-1.5-flash-002",
-    "gemini-1.5-flash-8b",
-    "gemini-1.5-pro",
-    "gemini-1.5-pro-002"
+    "gemini-2.5-flash-lite"
 ]
 
 def get_auto_gemini_key():
@@ -521,6 +514,18 @@ def get_gemini_endpoint(api_key, model_name):
 def get_gemini_headers(api_key):
     clean_key = str(api_key).strip().strip('"').strip("'")
     return {"Content-Type": "application/json", "x-goog-api-key": clean_key}
+
+def _model_priority_key(m_name):
+    m = m_name.lower()
+    if "flash-latest" in m: return (0, m)
+    if "3." in m and "flash" in m and "lite" not in m: return (1, m)
+    if "3." in m and "pro" in m: return (2, m)
+    if "3." in m and "lite" in m: return (3, m)
+    if "2.5-flash" in m and "lite" not in m: return (4, m)
+    if "2.5-pro" in m: return (5, m)
+    if "pro-latest" in m: return (6, m)
+    if "flash" in m: return (7, m)
+    return (8, m)
 
 def _probe_single_model(args):
     clean_key, m_name = args
@@ -540,8 +545,23 @@ def _probe_single_model(args):
 def probe_all_gemini_models(api_key):
     clean_key = str(api_key).strip().strip('"').strip("'")
     if not clean_key: return [], []
+    # 1단계: 구글 서버에서 내 키로 현재 활성화된 실제 모델 목록 직접 조회
+    dynamic_models = []
+    try:
+        lr = requests.get("https://generativelanguage.googleapis.com/v1beta/models", headers=get_gemini_headers(clean_key), timeout=10)
+        if lr.status_code == 200:
+            for item in lr.json().get("models", []):
+                nm = item.get("name", "").replace("models/", "")
+                methods = item.get("supportedGenerationMethods", [])
+                if "generateContent" in methods and "gemini" in nm.lower():
+                    if not any(bad in nm.lower() for bad in ["tts", "image", "audio", "robotics", "computer-use"]):
+                        dynamic_models.append(nm)
+    except Exception:
+        pass
+
+    candidates = sorted(list(set(dynamic_models + FALLBACK_MODEL_CANDIDATES)), key=_model_priority_key)[:15]
     with ThreadPoolExecutor(max_workers=8) as ex:
-        results = list(ex.map(_probe_single_model, [(clean_key, m) for m in GEMINI_MODEL_CANDIDATES]))
+        results = list(ex.map(_probe_single_model, [(clean_key, m) for m in candidates]))
     working = [m for m, ok, _ in results if ok]
     return working, results
 
@@ -549,7 +569,7 @@ def call_gemini_with_fallback(api_key, parts, use_search=False, preferred_model=
     clean_key = str(api_key).strip().strip('"').strip("'")
     headers = get_gemini_headers(clean_key)
     working_list = st.session_state.get("working_gemini_models", [])
-    base_order = working_list if working_list else GEMINI_MODEL_CANDIDATES
+    base_order = working_list if working_list else FALLBACK_MODEL_CANDIDATES
     models_to_try = ([preferred_model] if preferred_model else []) + [m for m in base_order if m != preferred_model]
     last_err = ""
     for m_name in models_to_try:
@@ -637,16 +657,16 @@ with st.sidebar:
         st.session_state["working_gemini_models"] = working_models
         if working_models:
             active_gemini_model = working_models[0]
-            st.caption(f"🟢 사용 가능 {len(working_models)}/{len(GEMINI_MODEL_CANDIDATES)}개 · 최우선: **{active_gemini_model}**")
+            st.caption(f"🟢 사용 가능 {len(working_models)}/{len(probe_results)}개 · 최우선: **{active_gemini_model}**")
         else:
             active_gemini_model = ""
             st.caption("🔴 사용 가능 모델 없음 (아래 목록에서 오류 확인)")
-        with st.expander(f"📋 AI 모델 탐색 결과 ({len(working_models)}개 통과 / {len(GEMINI_MODEL_CANDIDATES)}개)", expanded=False):
+        with st.expander(f"📋 AI 모델 탐색 결과 ({len(working_models)}개 통과 / {len(probe_results)}개)", expanded=False):
             for m_nm, is_ok, msg in probe_results:
                 if is_ok: st.markdown(f"🟢 `{m_nm}`")
             for m_nm, is_ok, msg in probe_results:
                 if not is_ok: st.markdown(f"🔴 `{m_nm}` ({msg})")
-        if st.button("🔄 15개 AI 모델 전체 재탐색", use_container_width=True, key="sb_retest_gemini"):
+        if st.button("🔄 사용 가능 AI 모델 전체 재탐색", use_container_width=True, key="sb_retest_gemini"):
             probe_all_gemini_models.clear()
             st.rerun()
     else:
