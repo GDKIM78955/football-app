@@ -1,5 +1,5 @@
 # ==============================================================================
-# [PART 1-A] 기본 설정 · 로고/SVG 엔진 · 밸런스 패치 · AI 모델 자동탐색(AIza/AQ. 겸용)
+# [PART 1-A] 기본 설정 · 로고/SVG 엔진 · 밸런스 패치 · 15개 AI 모델 병렬 자동탐색
 # ==============================================================================
 import streamlit as st
 import streamlit.components.v1 as components
@@ -14,6 +14,7 @@ from io import BytesIO
 from PIL import Image
 import plotly.graph_objects as go
 from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
 
 st.set_page_config(page_title="축구 이적시장 12대 가중치 분석 & FotMob 프로젝션 Pro", page_icon="⚽", layout="wide")
 
@@ -486,15 +487,25 @@ def render_copyable_infographic(card_inner_html, filename="scouting_infographic"
         </script></body></html>"""
     components.html(full_doc, height=height, scrolling=True)
 
-# ================= [AI 자동화 엔진] 제미나이 모델 자동 탐색 (AIza & AQ. Vertex AI 겸용) =================
+# ================= [AI 자동화 엔진] 15개 모델 병렬 탐색 · 최우선 자동선택 · 차선 폴백 =================
 DEFAULT_GEMINI_API_KEY = ""  # 로컬 전용 자동 키 입력칸 (Streamlit Cloud 배포 시 비워두고 Secrets 사용)
 
 GEMINI_MODEL_CANDIDATES = [
     "gemini-2.5-flash",
-    "gemini-2.0-flash",
     "gemini-2.5-pro",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash-preview-05-20",
+    "gemini-2.0-flash",
+    "gemini-2.0-flash-001",
     "gemini-2.0-flash-lite",
-    "gemini-1.5-flash"
+    "gemini-2.0-flash-lite-001",
+    "gemini-2.0-flash-exp",
+    "gemini-2.0-pro-exp-02-05",
+    "gemini-1.5-flash",
+    "gemini-1.5-flash-002",
+    "gemini-1.5-flash-8b",
+    "gemini-1.5-pro",
+    "gemini-1.5-pro-002"
 ]
 
 def get_auto_gemini_key():
@@ -510,29 +521,33 @@ def get_gemini_endpoint(api_key, model_name):
         return f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model_name}:generateContent?key={clean_key}"
     return f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={clean_key}"
 
+def _probe_single_model(args):
+    clean_key, m_name = args
+    url = get_gemini_endpoint(clean_key, m_name)
+    payload = {"contents": [{"role": "user", "parts": [{"text": "OK"}]}]}
+    try:
+        r = requests.post(url, json=payload, timeout=10)
+        if r.status_code == 200 and "candidates" in r.json():
+            return (m_name, True, "OK")
+        err_msg = r.json().get("error", {}).get("message", "") if "application/json" in r.headers.get("Content-Type", "") else ""
+        return (m_name, False, f"{r.status_code}: {err_msg[:35]}")
+    except Exception as e:
+        return (m_name, False, f"ERR: {str(e)[:25]}")
+
 @st.cache_data(ttl=3600, show_spinner=False)
-def detect_best_gemini_model(api_key):
+def probe_all_gemini_models(api_key):
     clean_key = str(api_key).strip().strip('"').strip("'")
-    if not clean_key: return "", "API 키 미입력"
-    is_vertex = clean_key.startswith("AQ.")
-    last_err = ""
-    for m_name in GEMINI_MODEL_CANDIDATES:
-        url = get_gemini_endpoint(clean_key, m_name)
-        payload = {"contents": [{"role": "user", "parts": [{"text": "OK"}]}]}
-        try:
-            r = requests.post(url, json=payload, timeout=15)
-            if r.status_code == 200 and "candidates" in r.json():
-                tag = "Vertex AI" if is_vertex else "AI Studio"
-                return m_name, f"🟢 자동 연결됨 ({tag}): {m_name}"
-            err_msg = r.json().get("error", {}).get("message", "") if "application/json" in r.headers.get("Content-Type", "") else ""
-            last_err = f"{m_name} ({r.status_code}: {err_msg[:45]})"
-        except Exception as e:
-            last_err = f"{m_name} ({str(e)[:35]})"
-    return "", f"🔴 연결 실패 - {last_err}"
+    if not clean_key: return [], []
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        results = list(ex.map(_probe_single_model, [(clean_key, m) for m in GEMINI_MODEL_CANDIDATES]))
+    working = [m for m, ok, _ in results if ok]
+    return working, results
 
 def call_gemini_with_fallback(api_key, parts, use_search=False, preferred_model=""):
     clean_key = str(api_key).strip().strip('"').strip("'")
-    models_to_try = ([preferred_model] if preferred_model else []) + [m for m in GEMINI_MODEL_CANDIDATES if m != preferred_model]
+    working_list = st.session_state.get("working_gemini_models", [])
+    base_order = working_list if working_list else GEMINI_MODEL_CANDIDATES
+    models_to_try = ([preferred_model] if preferred_model else []) + [m for m in base_order if m != preferred_model]
     last_err = ""
     for m_name in models_to_try:
         url = get_gemini_endpoint(clean_key, m_name)
@@ -604,6 +619,8 @@ JSON 키 목록:
 
 if "extracted_roster" not in st.session_state:
     st.session_state["extracted_roster"] = []
+if "working_gemini_models" not in st.session_state:
+    st.session_state["working_gemini_models"] = []
 
 with st.sidebar:
     st.markdown("### 🤖 제미나이 AI 자동화 설정")
@@ -613,10 +630,21 @@ with st.sidebar:
     gemini_api_key = st.text_input("Gemini API 키 (자동 로드)", value=st.session_state["gemini_api_key_val"], type="password", key="sb_gemini_key_input")
     st.session_state["gemini_api_key_val"] = gemini_api_key.strip().strip('"').strip("'")
     if st.session_state["gemini_api_key_val"]:
-        active_gemini_model, model_status_msg = detect_best_gemini_model(st.session_state["gemini_api_key_val"])
-        st.caption(model_status_msg)
-        if st.button("🔄 사용 가능 AI 모델 재탐색", use_container_width=True, key="sb_retest_gemini"):
-            detect_best_gemini_model.clear()
+        working_models, probe_results = probe_all_gemini_models(st.session_state["gemini_api_key_val"])
+        st.session_state["working_gemini_models"] = working_models
+        if working_models:
+            active_gemini_model = working_models[0]
+            st.caption(f"🟢 사용 가능 {len(working_models)}/{len(GEMINI_MODEL_CANDIDATES)}개 · 최우선: **{active_gemini_model}**")
+        else:
+            active_gemini_model = ""
+            st.caption("🔴 사용 가능 모델 없음 (아래 목록에서 오류 확인)")
+        with st.expander(f"📋 AI 모델 탐색 결과 ({len(working_models)}개 통과 / {len(GEMINI_MODEL_CANDIDATES)}개)", expanded=False):
+            for m_nm, is_ok, msg in probe_results:
+                if is_ok: st.markdown(f"🟢 `{m_nm}`")
+            for m_nm, is_ok, msg in probe_results:
+                if not is_ok: st.markdown(f"🔴 `{m_nm}` ({msg})")
+        if st.button("🔄 15개 AI 모델 전체 재탐색", use_container_width=True, key="sb_retest_gemini"):
+            probe_all_gemini_models.clear()
             st.rerun()
     else:
         active_gemini_model = ""
