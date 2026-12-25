@@ -1,5 +1,5 @@
 # ==============================================================================
-# [PART 1-A] 기본 설정 · 로고/SVG 엔진 · 밸런스 패치 · AI 모델 자동탐색 & 검색 엔진
+# [PART 1-A] 기본 설정 · 로고/SVG 엔진 · 밸런스 패치 · AI 모델 자동탐색(AIza/AQ. 겸용)
 # ==============================================================================
 import streamlit as st
 import streamlit.components.v1 as components
@@ -136,7 +136,6 @@ def extract_subpos_from_notes(notes_str):
 def clean_notes_display(notes_str):
     if not isinstance(notes_str, str): return ""
     cleaned = re.sub(r"\|\|LOGO_FROM:.*?\|\||\|\|LOGO_TO:.*?\|\||\|\|SUBPOS:.*?\|\|", "", notes_str)
-    # 자동 생성된 시스템 헤더([영입|...] 계약:...) 중복 제거
     cleaned = re.sub(r"\[(?:영입|방출)\|[^\]]*\]\s*계약:[^\|]*", "", cleaned)
     cleaned = re.sub(r"\|\s*GK\[[^\]]*\]", "", cleaned)
     cleaned = re.sub(r"\s*\|\s*\|\s*", " | ", cleaned)
@@ -487,42 +486,57 @@ def render_copyable_infographic(card_inner_html, filename="scouting_infographic"
         </script></body></html>"""
     components.html(full_doc, height=height, scrolling=True)
 
-# ================= [AI 자동화 엔진] 제미나이 모델 자동 탐색 · 스샷 추출 · 웹 검색 =================
+# ================= [AI 자동화 엔진] 제미나이 모델 자동 탐색 (AIza & AQ. Vertex AI 겸용) =================
 DEFAULT_GEMINI_API_KEY = ""  # 로컬 전용 자동 키 입력칸 (Streamlit Cloud 배포 시 비워두고 Secrets 사용)
 
 GEMINI_MODEL_CANDIDATES = [
     "gemini-2.5-flash",
     "gemini-2.0-flash",
     "gemini-2.5-pro",
+    "gemini-2.0-flash-lite",
     "gemini-1.5-flash"
 ]
 
 def get_auto_gemini_key():
     try:
         sec_key = st.secrets.get("GEMINI_API_KEY", "")
-        if sec_key: return str(sec_key).strip()
+        if sec_key: return str(sec_key).strip().strip('"').strip("'")
     except Exception: pass
-    return DEFAULT_GEMINI_API_KEY.strip()
+    return DEFAULT_GEMINI_API_KEY.strip().strip('"').strip("'")
+
+def get_gemini_endpoint(api_key, model_name):
+    clean_key = str(api_key).strip().strip('"').strip("'")
+    if clean_key.startswith("AQ."):
+        return f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model_name}:generateContent?key={clean_key}"
+    return f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={clean_key}"
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def detect_best_gemini_model(api_key):
-    if not api_key: return "", "API 키 미입력"
+    clean_key = str(api_key).strip().strip('"').strip("'")
+    if not clean_key: return "", "API 키 미입력"
+    is_vertex = clean_key.startswith("AQ.")
+    last_err = ""
     for m_name in GEMINI_MODEL_CANDIDATES:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent?key={api_key}"
-        payload = {"contents": [{"parts": [{"text": "OK"}]}], "generationConfig": {"maxOutputTokens": 5}}
+        url = get_gemini_endpoint(clean_key, m_name)
+        payload = {"contents": [{"role": "user", "parts": [{"text": "OK"}]}]}
         try:
-            r = requests.post(url, json=payload, timeout=7)
+            r = requests.post(url, json=payload, timeout=15)
             if r.status_code == 200 and "candidates" in r.json():
-                return m_name, f"🟢 자동 연결됨: {m_name}"
-        except Exception: continue
-    return "", "🔴 사용 가능한 모델 없음 (API 키 확인 필요)"
+                tag = "Vertex AI" if is_vertex else "AI Studio"
+                return m_name, f"🟢 자동 연결됨 ({tag}): {m_name}"
+            err_msg = r.json().get("error", {}).get("message", "") if "application/json" in r.headers.get("Content-Type", "") else ""
+            last_err = f"{m_name} ({r.status_code}: {err_msg[:45]})"
+        except Exception as e:
+            last_err = f"{m_name} ({str(e)[:35]})"
+    return "", f"🔴 연결 실패 - {last_err}"
 
 def call_gemini_with_fallback(api_key, parts, use_search=False, preferred_model=""):
+    clean_key = str(api_key).strip().strip('"').strip("'")
     models_to_try = ([preferred_model] if preferred_model else []) + [m for m in GEMINI_MODEL_CANDIDATES if m != preferred_model]
     last_err = ""
     for m_name in models_to_try:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent?key={api_key}"
-        payload = {"contents": [{"parts": parts}]}
+        url = get_gemini_endpoint(clean_key, m_name)
+        payload = {"contents": [{"role": "user", "parts": parts}]}
         if use_search: payload["tools"] = [{"google_search": {}}]
         try:
             r = requests.post(url, json=payload, timeout=45)
@@ -597,9 +611,9 @@ with st.sidebar:
     if "gemini_api_key_val" not in st.session_state:
         st.session_state["gemini_api_key_val"] = auto_key_init
     gemini_api_key = st.text_input("Gemini API 키 (자동 로드)", value=st.session_state["gemini_api_key_val"], type="password", key="sb_gemini_key_input")
-    st.session_state["gemini_api_key_val"] = gemini_api_key.strip()
-    if gemini_api_key.strip():
-        active_gemini_model, model_status_msg = detect_best_gemini_model(gemini_api_key.strip())
+    st.session_state["gemini_api_key_val"] = gemini_api_key.strip().strip('"').strip("'")
+    if st.session_state["gemini_api_key_val"]:
+        active_gemini_model, model_status_msg = detect_best_gemini_model(st.session_state["gemini_api_key_val"])
         st.caption(model_status_msg)
         if st.button("🔄 사용 가능 AI 모델 재탐색", use_container_width=True, key="sb_retest_gemini"):
             detect_best_gemini_model.clear()
