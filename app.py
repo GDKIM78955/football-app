@@ -1,5 +1,5 @@
 # ==============================================================================
-# [PART 1-A] 기본 설정 · 로고/SVG 엔진 · 밸런스 패치 · m+억만 동시표기 · 자동 재계산
+# [PART 1-A] 기본 설정 · 로고/SVG 엔진 · 밸런스 패치 · AI 모델 자동탐색 & 검색 엔진
 # ==============================================================================
 import streamlit as st
 import streamlit.components.v1 as components
@@ -136,13 +136,16 @@ def extract_subpos_from_notes(notes_str):
 def clean_notes_display(notes_str):
     if not isinstance(notes_str, str): return ""
     cleaned = re.sub(r"\|\|LOGO_FROM:.*?\|\||\|\|LOGO_TO:.*?\|\||\|\|SUBPOS:.*?\|\|", "", notes_str)
+    # 자동 생성된 시스템 헤더([영입|...] 계약:...) 중복 제거
+    cleaned = re.sub(r"\[(?:영입|방출)\|[^\]]*\]\s*계약:[^\|]*", "", cleaned)
+    cleaned = re.sub(r"\|\s*GK\[[^\]]*\]", "", cleaned)
+    cleaned = re.sub(r"\s*\|\s*\|\s*", " | ", cleaned)
     return cleaned.strip(" |")
 
 def normalize_tackle_input(val):
     v = float(val) if val else 0.0
     return v / 6.5 if v > 120 else v
 
-# [핵심] "€227.1m (2억 2,710만)" 동시 표기 함수
 def fmt_tm_kor(man_eur_val, signed=False, multiline=False):
     v = int(round(float(man_eur_val))) if man_eur_val else 0
     av = abs(v)
@@ -484,7 +487,127 @@ def render_copyable_infographic(card_inner_html, filename="scouting_infographic"
         </script></body></html>"""
     components.html(full_doc, height=height, scrolling=True)
 
+# ================= [AI 자동화 엔진] 제미나이 모델 자동 탐색 · 스샷 추출 · 웹 검색 =================
+DEFAULT_GEMINI_API_KEY = ""  # 로컬 전용 자동 키 입력칸 (Streamlit Cloud 배포 시 비워두고 Secrets 사용)
+
+GEMINI_MODEL_CANDIDATES = [
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "gemini-2.5-pro",
+    "gemini-1.5-flash"
+]
+
+def get_auto_gemini_key():
+    try:
+        sec_key = st.secrets.get("GEMINI_API_KEY", "")
+        if sec_key: return str(sec_key).strip()
+    except Exception: pass
+    return DEFAULT_GEMINI_API_KEY.strip()
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def detect_best_gemini_model(api_key):
+    if not api_key: return "", "API 키 미입력"
+    for m_name in GEMINI_MODEL_CANDIDATES:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent?key={api_key}"
+        payload = {"contents": [{"parts": [{"text": "OK"}]}], "generationConfig": {"maxOutputTokens": 5}}
+        try:
+            r = requests.post(url, json=payload, timeout=7)
+            if r.status_code == 200 and "candidates" in r.json():
+                return m_name, f"🟢 자동 연결됨: {m_name}"
+        except Exception: continue
+    return "", "🔴 사용 가능한 모델 없음 (API 키 확인 필요)"
+
+def call_gemini_with_fallback(api_key, parts, use_search=False, preferred_model=""):
+    models_to_try = ([preferred_model] if preferred_model else []) + [m for m in GEMINI_MODEL_CANDIDATES if m != preferred_model]
+    last_err = ""
+    for m_name in models_to_try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent?key={api_key}"
+        payload = {"contents": [{"parts": parts}]}
+        if use_search: payload["tools"] = [{"google_search": {}}]
+        try:
+            r = requests.post(url, json=payload, timeout=45)
+            if r.status_code == 200:
+                cands = r.json().get("candidates", [])
+                if cands:
+                    txt = "".join([p.get("text", "") for p in cands[0].get("content", {}).get("parts", [])])
+                    if txt.strip(): return txt, m_name, None
+            elif use_search and r.status_code == 400:
+                payload.pop("tools", None)
+                r2 = requests.post(url, json=payload, timeout=45)
+                if r2.status_code == 200:
+                    cands = r2.json().get("candidates", [])
+                    if cands:
+                        txt = "".join([p.get("text", "") for p in cands[0].get("content", {}).get("parts", [])])
+                        if txt.strip(): return txt, m_name, None
+            last_err = f"{m_name} (HTTP {r.status_code})"
+        except Exception as e:
+            last_err = f"{m_name} ({e})"
+    return "", "", last_err
+
+def gemini_extract_roster_from_image(api_key, img_bytes, mime_type, preferred_model=""):
+    b64_data = base64.b64encode(img_bytes).decode("utf-8")
+    prompt = """이 축구 이적시장(영입/방출) 스크린샷에서 모든 선수 명단을 추출해 JSON 배열로만 출력해줘. 마크다운이나 설명 없이 오직 JSON 배열만 출력해.
+규칙:
+- name: 선수 영문 정식 이름 (예: "Bruno Guimarães", "Ezri Konsa")
+- trade_type: 영입이면 "IN", 방출이면 "OUT"
+- from_team: 원소속팀 짧은 한글명, 띄어쓰기 없이 (예: "뉴캐슬", "아스톤빌라", "아스널")
+- to_team: 이적팀 짧은 한글명, 띄어쓰기 없이 (예: "아스널", "맨시티", "리버풀")
+- fee: 실제 이적료 (만 유로 단위 정수. 예: €59.6m -> 5960, €70m -> 7000, FA/임대/미표기 -> 0)
+- transfer_type: "일반 완전 이적", "단순 1년 임대", "임대 후 의무 영입", "임대 후 선택 영입", "FA 자유계약 영입", "비공개 이적" 중 하나
+출력 예시:
+[{"name":"Ezri Konsa","trade_type":"IN","from_team":"아스톤빌라","to_team":"아스널","fee":5960,"transfer_type":"일반 완전 이적"}]"""
+    parts = [{"text": prompt}, {"inline_data": {"mime_type": mime_type, "data": b64_data}}]
+    txt, used_m, err = call_gemini_with_fallback(api_key, parts, use_search=False, preferred_model=preferred_model)
+    if err: return [], used_m, err
+    try:
+        m_arr = re.search(r'\[.*\]', txt, re.DOTALL)
+        return (json.loads(m_arr.group(0)) if m_arr else []), used_m, None
+    except Exception as e:
+        return [], used_m, f"JSON 파싱 오류: {e}"
+
+def gemini_search_player_stats(api_key, p_info, preferred_model=""):
+    prompt = f"""축구 선수 '{p_info.get('name')}' (원소속팀: {p_info.get('from_team')}, 이적팀: {p_info.get('to_team')}, 이적료: {p_info.get('fee')}만 유로, 구분: {p_info.get('trade_type')})의 최신 Transfermarkt 및 직전 시즌 FotMob 리그 기록을 웹 검색해서 아래 JSON 형식으로만 출력해줘.
+규칙:
+1. name: 영문 정식 표기 / nat: 한글 국적 (예: "브라질", "잉글랜드") / from_team, to_team: 띄어쓰기 없는 짧은 한글 구단명
+2. tm: Transfermarkt 시장가치 (만 유로 정수, 예: €45m -> 4500) / fee: {p_info.get('fee')} (만 유로 정수) / wage: 무조건 0
+3. pos: 반드시 ["ST/CF", "WG/CAM", "CM/CDM", "RB/LB/WB", "CB", "GK"] 중 하나
+4. sub_pos: 보조 포지션이 있으면 ["ST", "LW", "RW", "CAM", "CM", "CDM", "LB/LWB", "RB/RWB", "CB", "GK"] 중 해당 항목 배열, 없으면 []
+5. from_league, to_league: 한글 리그명 (예: "잉글랜드 프리미어리그", "스페인 라리가", "독일 분데스리가", "이탈리아 세리에 A", "프랑스 리그 1")
+6. buying_tier: 영입 구단 규모 ("Tier 1", "Tier 2", "Tier 3", "Tier 4", "Tier 5" 중 하나)
+7. contract: 잔여 계약 ("6개월 이하", "1년 남음", "2년 남음", "3년 남음", "4년 이상" 중 하나)
+8. reg_status: 잉글랜드 국적의 EPL 이적이면 "홈그로운", 아니면 "일반"
+9. tackles: 수비수/미드필더는 FotMob '수비적 행동(Defensive Actions)' 총합 우선, 확인 불가 시 태클 성공 수
+10. 확인되지 않는 세부 스탯(chances 등)은 억지로 지어내지 말고 0으로 기입
+JSON 키 목록:
+{{"name":"","nat":"","age":25,"from_team":"","to_team":"","from_league":"","to_league":"","buying_tier":"Tier 2","contract":"2년 남음","pos":"CM/CDM","sub_pos":[],"reg_status":"일반","tm":4500,"fee":5000,"wage":0,"matches":30,"starts":28,"mins":2500,"rating":7.15,"goals":5,"xg":4.5,"assists":4,"xa":3.8,"shots":35,"sot":15,"chances":0,"big_chances":3,"pk":0,"dribbles":15,"touches_box":40,"tackles":180,"pass_pct":86.0,"duels_pct":58.0,"aerial_pct":55.0,"gk_saves":0,"gk_conceded":0,"gk_prevented":0.0,"gk_cs":0,"gk_errors":0,"gk_claims":0}}"""
+    txt, used_m, err = call_gemini_with_fallback(api_key, [{"text": prompt}], use_search=True, preferred_model=preferred_model)
+    if err: return {}, used_m, err
+    try:
+        m_obj = re.search(r'\{.*\}', txt, re.DOTALL)
+        return (json.loads(m_obj.group(0)) if m_obj else {}), used_m, None
+    except Exception as e:
+        return {}, used_m, f"JSON 파싱 오류: {e}"
+
+if "extracted_roster" not in st.session_state:
+    st.session_state["extracted_roster"] = []
+
 with st.sidebar:
+    st.markdown("### 🤖 제미나이 AI 자동화 설정")
+    auto_key_init = get_auto_gemini_key()
+    if "gemini_api_key_val" not in st.session_state:
+        st.session_state["gemini_api_key_val"] = auto_key_init
+    gemini_api_key = st.text_input("Gemini API 키 (자동 로드)", value=st.session_state["gemini_api_key_val"], type="password", key="sb_gemini_key_input")
+    st.session_state["gemini_api_key_val"] = gemini_api_key.strip()
+    if gemini_api_key.strip():
+        active_gemini_model, model_status_msg = detect_best_gemini_model(gemini_api_key.strip())
+        st.caption(model_status_msg)
+        if st.button("🔄 사용 가능 AI 모델 재탐색", use_container_width=True, key="sb_retest_gemini"):
+            detect_best_gemini_model.clear()
+            st.rerun()
+    else:
+        active_gemini_model = ""
+        st.caption("⚪ 키 입력 시 스샷 명단 추출 & 자동 검색 활성화")
+    st.markdown("---")
     st.markdown("### 💱 실시간 환율 기준 설정")
     rate_krw = st.number_input("1 유로(€) 당 원화(₩) 환율", min_value=1000, max_value=2500, value=1500, step=10, key="sb_rate_krw")
     rate_gbp = st.number_input("1 유로(€) 당 파운드(£) 환율", min_value=0.50, max_value=1.20, value=0.86, step=0.01, format="%.2f", key="sb_rate_gbp")
@@ -735,7 +858,7 @@ tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
 ])
 _part1a_end = True
 # ==============================================================================
-# [PART 1-B] TAB 1: 적정 이적료 평가 (3년 리세일 3갈래 시나리오 + m·억만 동시 표기)
+# [PART 1-B] TAB 1: 적정 이적료 평가 (스샷 명단추출 · AI 자동검색 · 3년 리세일 3갈래 시나리오)
 # ==============================================================================
 with tab1:
     if st.session_state["last_saved_msg"]:
@@ -768,16 +891,138 @@ with tab1:
             if k_def not in st.session_state["current_form"]:
                 st.session_state["current_form"][k_def] = v_def
 
-    c_mode1, c_mode2 = st.columns([1, 1])
+    c_mode1, c_mode2, c_mode3 = st.columns([1, 1, 1])
     with c_mode1:
         edit_toggle = st.toggle("✏️ 기존 저장된 선수 불러와서 수정/주급·로고 변경 모드", value=False)
     with c_mode2:
-        ai_paste_toggle = st.toggle("🤖 제미나이(AI) 텍스트 ➔ 1초 자동 입력기 열기", value=False)
+        ai_paste_toggle = st.toggle("🤖 제미나이(AI) JSON 텍스트 붙여넣기", value=False)
+    with c_mode3:
+        ai_vision_toggle = st.toggle("📸 스샷 ➔ 선수명단 추출 & AI 자동 검색기", value=bool(st.session_state.get("extracted_roster")))
+
+    if ai_vision_toggle:
+        with st.container(border=True):
+            st.markdown("##### 📸 팀별 영입/방출 스샷 업로드 ➔ 접이식 명단 생성 & 원클릭 AI 검색")
+            if not st.session_state.get("gemini_api_key_val"):
+                st.warning("⚠️ 좌측 사이드바에서 Gemini API 키를 먼저 입력하거나 Streamlit Secrets에 등록해 주세요.")
+            else:
+                up_c1, up_c2 = st.columns([2, 1])
+                with up_c1:
+                    roster_img = st.file_uploader("이적 명단 스크린샷 업로드 (PNG / JPG / WEBP)", type=["png", "jpg", "jpeg", "webp"], key="ai_roster_uploader")
+                with up_c2:
+                    st.write("")
+                    st.write("")
+                    if st.button("🔍 스샷에서 선수 명단 추출하기", type="primary", use_container_width=True, disabled=roster_img is None):
+                        with st.spinner(f"AI({active_gemini_model or '자동 탐색'})가 스샷에서 영입/방출 명단을 추출 중입니다..."):
+                            roster_res, used_m, err_m = gemini_extract_roster_from_image(
+                                st.session_state["gemini_api_key_val"], roster_img.getvalue(), roster_img.type, active_gemini_model
+                            )
+                            if err_m:
+                                st.error(f"⚠️ 추출 실패: {err_m}")
+                            elif roster_res:
+                                st.session_state["extracted_roster"] = roster_res
+                                st.success(f"✅ 총 {len(roster_res)}명의 선수를 추출했습니다! (사용 모델: {used_m})")
+                            else:
+                                st.warning("⚠️ 이미지에서 선수 명단을 찾지 못했습니다.")
+
+                if st.session_state.get("extracted_roster"):
+                    saved_names_set = set(history_df["선수명"].astype(str).str.strip().str.lower()) if (not history_df.empty and "선수명" in history_df.columns) else set()
+                    roster_list = st.session_state["extracted_roster"]
+                    with st.expander(f"📋 추출된 선수 명단 ({len(roster_list)}명) — 클릭해서 펼치고 선수를 선택하세요", expanded=False):
+                        opt_labels = []
+                        for idx_r, item in enumerate(roster_list):
+                            done_mark = "✅ " if str(item.get("name", "")).strip().lower() in saved_names_set else "⬜ "
+                            dir_badge = "🔵IN" if item.get("trade_type") == "IN" else "🔴OUT"
+                            opt_labels.append(f"{done_mark}[{dir_badge}] {item.get('name')} ({item.get('from_team')} ➔ {item.get('to_team')} · €{float(item.get('fee',0))/100:.1f}m)")
+                        sel_idx_r = st.selectbox("AI로 검색해 입력할 선수 선택", range(len(opt_labels)), format_func=lambda i: opt_labels[i], key="ai_roster_sel")
+                        c_rb1, c_rb2 = st.columns([3, 1])
+                        with c_rb1:
+                            if st.button("⚡ 선택한 선수 AI 실시간 검색 & 1·2번 탭 자동 채우기", type="primary", use_container_width=True, key="ai_search_fill_btn"):
+                                target_p = roster_list[sel_idx_r]
+                                with st.spinner(f"'{target_p.get('name')}' 최신 TM/FotMob 데이터를 실시간 검색 중입니다..."):
+                                    p_data, used_m2, err_m2 = gemini_search_player_stats(
+                                        st.session_state["gemini_api_key_val"], target_p, active_gemini_model
+                                    )
+                                    if err_m2:
+                                        st.error(f"⚠️ 검색 실패: {err_m2}")
+                                    elif p_data:
+                                        cf_now = st.session_state["current_form"]
+                                        cf_now["name"] = str(p_data.get("name", target_p.get("name", ""))).strip()
+                                        cf_now["nat"] = str(p_data.get("nat", "")).strip()
+                                        cf_now["age"] = int(float(p_data.get("age", 25)))
+                                        cf_now["from_team"] = str(p_data.get("from_team", target_p.get("from_team", ""))).replace(" ", "")
+                                        cf_now["to_team"] = str(p_data.get("to_team", target_p.get("to_team", ""))).replace(" ", "")
+                                        cf_now["from_logo"] = ""
+                                        cf_now["to_logo"] = ""
+                                        cf_now["tm"] = int(float(p_data.get("tm", 3000)))
+                                        cf_now["fee"] = int(float(target_p.get("fee", p_data.get("fee", 0))))
+                                        cf_now["wage"] = 0.0
+                                        cf_now["notes"] = ""
+                                        cf_now["trade_type"] = "🔴 방출 / 판매 (OUT)" if target_p.get("trade_type") == "OUT" else "🔵 영입 (IN)"
+
+                                        # 드롭다운 자동 매칭
+                                        pos_code = str(p_data.get("pos", "CM/CDM"))
+                                        cf_now["pos"] = next((k for k in POSITION_WEIGHTS if pos_code in k), list(POSITION_WEIGHTS.keys())[2])
+
+                                        sub_codes = p_data.get("sub_pos", [])
+                                        if not isinstance(sub_codes, list): sub_codes = []
+                                        matched_subs = [sp for sp in SUB_POS_OPTIONS if any(str(sc).strip() and str(sc).strip() in sp for sc in sub_codes)]
+                                        cf_now["sub_pos_list"] = matched_subs
+                                        cf_now["vers"] = list(VERSATILITY_WEIGHTS.keys())[2] if len(matched_subs) >= 2 else (list(VERSATILITY_WEIGHTS.keys())[1] if len(matched_subs) == 1 else list(VERSATILITY_WEIGHTS.keys())[0])
+
+                                        fl_str = str(p_data.get("from_league", "")).strip()
+                                        tl_str = str(p_data.get("to_league", "")).strip()
+                                        cf_now["from_league"] = next((k for k in LEAGUE_WEIGHTS if fl_str and fl_str in k), list(LEAGUE_WEIGHTS.keys())[0])
+                                        cf_now["to_league"] = next((k for k in LEAGUE_WEIGHTS if tl_str and tl_str in k), list(LEAGUE_WEIGHTS.keys())[0])
+
+                                        bt_str = str(p_data.get("buying_tier", "Tier 2")).strip()
+                                        cf_now["buying_tier"] = next((k for k in CLUB_TIERS if bt_str and bt_str in k), list(CLUB_TIERS.keys())[1])
+
+                                        ct_str = str(p_data.get("contract", "2년 남음")).strip()
+                                        cf_now["contract"] = next((k for k in CONTRACT_WEIGHTS if ct_str and ct_str in k), list(CONTRACT_WEIGHTS.keys())[2])
+
+                                        tt_str = str(target_p.get("transfer_type", "일반 완전 이적")).strip()
+                                        cf_now["transfer_type"] = next((k for k in TRANSFER_TYPE_WEIGHTS if tt_str and tt_str in k), list(TRANSFER_TYPE_WEIGHTS.keys())[0])
+
+                                        rg_str = str(p_data.get("reg_status", "일반")).strip()
+                                        cf_now["reg_status"] = next((k for k in REGISTRATION_WEIGHTS if rg_str and rg_str in k), list(REGISTRATION_WEIGHTS.keys())[0])
+
+                                        # 2번 탭 FotMob 스탯 자동 채우기
+                                        int_map = {
+                                            "matches": "f_matches", "starts": "f_starts", "mins": "f_mins",
+                                            "goals": "f_goals", "assists": "f_assists", "shots": "f_shots", "sot": "f_sot",
+                                            "chances": "f_chances", "big_chances": "f_big_chances", "pk": "f_pk",
+                                            "dribbles": "f_dribbles", "touches_box": "f_touches_box", "tackles": "f_tackles",
+                                            "gk_saves": "f_gk_saves", "gk_conceded": "f_gk_conceded", "gk_cs": "f_gk_cs",
+                                            "gk_errors": "f_gk_errors", "gk_claims": "f_gk_claims"
+                                        }
+                                        flt_map = {
+                                            "rating": "f_rating", "xg": "f_xg", "xa": "f_xa",
+                                            "pass_pct": "f_pass_pct", "duels_pct": "f_duels_pct", "aerial_pct": "f_aerial_pct",
+                                            "gk_prevented": "f_gk_prevented"
+                                        }
+                                        for k_src, k_dst in int_map.items():
+                                            if k_src in p_data and p_data[k_src] is not None:
+                                                try: st.session_state[k_dst] = int(float(p_data[k_src]))
+                                                except Exception: pass
+                                        for k_src, k_dst in flt_map.items():
+                                            if k_src in p_data and p_data[k_src] is not None:
+                                                try: st.session_state[k_dst] = float(p_data[k_src])
+                                                except Exception: pass
+
+                                        st.session_state["last_saved_msg"] = f"🤖 '{cf_now['name']}' AI 검색 완료 (모델: {used_m2})! 1·2번 탭 입력칸을 검수·보완 후 저장해 주세요."
+                                        st.session_state["form_key_id"] += 1
+                                        st.rerun()
+                                    else:
+                                        st.warning("⚠️ AI 검색 결과를 파싱하지 못했습니다. 다시 시도해 주세요.")
+                        with c_rb2:
+                            if st.button("🗑️ 명단 초기화", use_container_width=True, key="ai_roster_clear_btn"):
+                                st.session_state["extracted_roster"] = []
+                                st.rerun()
 
     if ai_paste_toggle:
         with st.expander("🤖 제미나이 데이터 한 번에 붙여넣기 (1·2번 탭 20여 개 항목 자동 입력)", expanded=True):
             st.caption("제미나이에게 아래 프롬프트를 복사해 질문한 뒤, 답변을 그대로 아래 칸에 붙여넣고 버튼을 누르세요!")
-            st.code('Ezri Konsa 선수의 이적 및 직전 시즌 FotMob 스탯을 아래 JSON 형식으로만 출력해줘:\n{"name":"Ezri Konsa","nat":"잉글랜드","age":27,"from_team":"아스톤 빌라","to_team":"아스날","tm":4500,"fee":5500,"wage":12.0,"matches":35,"starts":35,"mins":3100,"rating":7.25,"goals":1,"xg":1.5,"assists":0,"xa":0.8,"shots":15,"sot":5,"chances":10,"dribbles":12,"touches_box":25,"tackles":45}', language="json")
+            st.code('Ezri Konsa 선수의 이적 및 직전 시즌 FotMob 스탯을 아래 JSON 형식으로만 출력해줘:\n{"name":"Ezri Konsa","nat":"잉글랜드","age":27,"from_team":"아스톤빌라","to_team":"아스널","tm":4500,"fee":5500,"wage":0,"matches":35,"starts":35,"mins":3100,"rating":7.25,"goals":1,"xg":1.5,"assists":0,"xa":0.8,"shots":15,"sot":5,"chances":0,"dribbles":12,"touches_box":25,"tackles":196}', language="json")
             ai_raw_txt = st.text_area("제미나이 답변 붙여넣기 (JSON 형식)", height=100, key="ai_paste_area")
             if st.button("⚡ 1번 & 2번 탭에 1초 자동 채우기", type="primary", use_container_width=True):
                 if ai_raw_txt.strip():
@@ -789,7 +1034,7 @@ with tab1:
                             if k_p in parsed: cf_now[k_p] = str(parsed[k_p])
                         for k_i in ["age", "tm", "fee"]:
                             if k_i in parsed: cf_now[k_i] = int(float(parsed[k_i]))
-                        if "wage" in parsed: cf_now["wage"] = float(parsed["wage"])
+                        cf_now["wage"] = float(parsed.get("wage", 0.0))
 
                         stat_map = {
                             "matches": "f_matches", "starts": "f_starts", "mins": "f_mins", "rating": "f_rating",
@@ -941,7 +1186,7 @@ with tab1:
 
         c_t1, c_t2, c_t3 = st.columns(3)
         with c_t1: in_from_team = st.text_input("원소속팀명 (보내는 팀)", value=cf.get("from_team", ""), placeholder="예: 뉴캐슬", key=f"from_team_{k_id}")
-        with c_t2: in_to_team = st.text_input("이적팀명 (영입 구단)", value=cf.get("to_team", ""), placeholder="예: 아스날", key=f"to_team_{k_id}")
+        with c_t2: in_to_team = st.text_input("이적팀명 (영입 구단)", value=cf.get("to_team", ""), placeholder="예: 아스널", key=f"to_team_{k_id}")
         with c_t3: in_to_league_choice = st.selectbox("이적팀 리그", list(LEAGUE_WEIGHTS.keys()), index=list(LEAGUE_WEIGHTS.keys()).index(cf.get("to_league", list(LEAGUE_WEIGHTS.keys())[0])) if cf.get("to_league", "") in LEAGUE_WEIGHTS else 0, key=f"to_league_choice_{k_id}")
 
         auto_from_logo = get_raw_club_logo(in_from_team, cf.get("from_logo", ""))
@@ -1064,7 +1309,7 @@ with tab1:
             st.caption(f"💡 실제금액 환산: **{fmt_tm_kor(actual_transfer_fee)}** ({format_currency_desc(actual_transfer_fee)})")
 
         with st.expander("💼 [선택/수정 입력] 주급(Weekly Wage) & 연간 총비용 분석", expanded=True if cf.get("wage", 0.0) > 0 or is_fa or is_loan_type else False):
-            weekly_wage_in = st.number_input("선수 주급 (만 유로, €/주 · 임대 시 구단 실제 부담 주급 입력)", min_value=0.0, value=float(cf.get("wage", 0.0)), step=0.5, key=f"wage_{k_id}")
+            weekly_wage_in = st.number_input("선수 주급 (만 유로, €/주 · 기본 0 통일)", min_value=0.0, value=float(cf.get("wage", 0.0)), step=0.5, key=f"wage_{k_id}")
             annual_wage_eur = weekly_wage_in * 52
             annual_transfer_amort = (actual_transfer_fee / 4.0) if (actual_transfer_fee > 0 and not is_loan_type) else actual_transfer_fee
             total_annual_cost = annual_transfer_amort + annual_wage_eur
@@ -1105,7 +1350,7 @@ with tab1:
         if weekly_wage_in > 0:
             overpay_pct = ((weekly_wage_in - expected_fair_weekly_wage) / expected_fair_weekly_wage) * 100
             diff = (weekly_wage_in - expected_fair_weekly_wage) * 52
-            status_label = "⚖️ 적정 주급 FA 영입" if abs(overpay_pct) <= 10.0 else (f"⚠️ 주급 오버페이 FA (+{overpay_pct:.1f}%)" if overpay_pct > 0 else f"💎 주급 혜자 FA ({ov_r:.1f}%)" if 'ov_r' in locals() else f"💎 주급 혜자 FA ({overpay_pct:.1f}%)")
+            status_label = "⚖️ 적정 주급 FA 영입" if abs(overpay_pct) <= 10.0 else (f"⚠️ 주급 오버페이 FA (+{overpay_pct:.1f}%)" if overpay_pct > 0 else f"💎 주급 혜자 FA ({overpay_pct:.1f}%)")
         else:
             overpay_pct, diff, status_label = 0.0, 0.0, "💎 FA 자유계약 영입"
     else:
@@ -1164,7 +1409,6 @@ with tab1:
         deal_grade, grade_hex_color = "분석 대기 중", "#94A3B8"
         ext_deal_grade, ext_hex_color = "분석 대기 중", "#94A3B8"
 
-    # [신규 3번 기능] 3년 후(만 +3세) 리세일 3갈래 시나리오 (대폭발 / 현상유지 / 부진·부상)
     if not is_loan_type and fair_value > 0:
         future_age = player_age + 3
         future_age_w = get_positional_age_weight(future_age, main_position)
@@ -1269,7 +1513,6 @@ with tab1:
             f"골키퍼 첫 시즌 예상 FotMob 평점 <b style='color:#FBBF24;'>★{pj_rating_t1:.2f}</b> (직전 선방 {st.session_state.get('f_gk_saves', 78)}회 · 클린시트 {st.session_state.get('f_gk_cs', 10)}회)"
         )
 
-        # 3년 리세일 3갈래 시나리오 HTML 박스
         if not is_loan_type and fair_value > 0:
             resale_scenarios_html = f"""
             <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; margin-bottom:12px; text-align:center;">
