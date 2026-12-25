@@ -949,7 +949,7 @@ tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
 ])
 _part1a_end = True
 # ==============================================================================
-# [PART 1-B] TAB 1: 적정 이적료 평가 (스샷 명단추출 · AI 자동검색 · 3년 리세일 3갈래 시나리오)
+# [PART 1-B] TAB 1: 적정 이적료 평가 (명단 접힘방지 · 스샷 TM/나이 고정 · AI 근거 리포트)
 # ==============================================================================
 with tab1:
     if st.session_state["last_saved_msg"]:
@@ -992,7 +992,7 @@ with tab1:
 
     if ai_vision_toggle:
         with st.container(border=True):
-            st.markdown("##### 📸 팀별 영입/방출 스샷 업로드 ➔ 접이식 명단 생성 & 원클릭 AI 검색")
+            st.markdown("##### 📸 팀별 영입/방출 스샷 업로드 ➔ 명단 생성(TM·나이 포함) & 원클릭 AI 검색")
             if not st.session_state.get("gemini_api_key_val"):
                 st.warning("⚠️ 좌측 사이드바에서 Gemini API 키를 먼저 입력하거나 Streamlit Secrets에 등록해 주세요.")
             else:
@@ -1003,7 +1003,7 @@ with tab1:
                     st.write("")
                     st.write("")
                     if st.button("🔍 스샷에서 선수 명단 추출하기", type="primary", use_container_width=True, disabled=roster_img is None):
-                        with st.spinner(f"AI({active_gemini_model or '자동 탐색'})가 스샷에서 영입/방출 명단을 추출 중입니다..."):
+                        with st.spinner(f"AI({active_gemini_model or '자동 탐색'})가 스샷에서 영입/방출 명단과 TM 시장가치를 추출 중입니다..."):
                             roster_res, used_m, err_m = gemini_extract_roster_from_image(
                                 st.session_state["gemini_api_key_val"], roster_img.getvalue(), roster_img.type, active_gemini_model
                             )
@@ -1018,12 +1018,15 @@ with tab1:
                 if st.session_state.get("extracted_roster"):
                     saved_names_set = set(history_df["선수명"].astype(str).str.strip().str.lower()) if (not history_df.empty and "선수명" in history_df.columns) else set()
                     roster_list = st.session_state["extracted_roster"]
-                    with st.expander(f"📋 추출된 선수 명단 ({len(roster_list)}명) — 클릭해서 펼치고 선수를 선택하세요", expanded=False):
+                    with st.expander(f"📋 추출된 선수 명단 ({len(roster_list)}명) — 선수를 선택하고 AI 검색을 누르세요", expanded=True):
                         opt_labels = []
                         for idx_r, item in enumerate(roster_list):
                             done_mark = "✅ " if str(item.get("name", "")).strip().lower() in saved_names_set else "⬜ "
                             dir_badge = "🔵IN" if item.get("trade_type") == "IN" else "🔴OUT"
-                            opt_labels.append(f"{done_mark}[{dir_badge}] {item.get('name')} ({item.get('from_team')} ➔ {item.get('to_team')} · €{float(item.get('fee',0))/100:.1f}m)")
+                            tm_disp = float(item.get("tm", 0) or 0) / 100.0
+                            fee_disp = float(item.get("fee", 0) or 0) / 100.0
+                            age_disp = f" · {item.get('age')}세" if item.get("age") else ""
+                            opt_labels.append(f"{done_mark}[{dir_badge}] {item.get('name')}{age_disp} ({item.get('from_team')} ➔ {item.get('to_team')} · TM €{tm_disp:.1f}m / 이적료 €{fee_disp:.1f}m)")
                         sel_idx_r = st.selectbox("AI로 검색해 입력할 선수 선택", range(len(opt_labels)), format_func=lambda i: opt_labels[i], key="ai_roster_sel")
                         c_rb1, c_rb2 = st.columns([3, 1])
                         with c_rb1:
@@ -1039,13 +1042,18 @@ with tab1:
                                         cf_now = st.session_state["current_form"]
                                         cf_now["name"] = str(p_data.get("name", target_p.get("name", ""))).strip()
                                         cf_now["nat"] = str(p_data.get("nat", "")).strip()
-                                        cf_now["age"] = int(float(p_data.get("age", 25)))
+
+                                        # 스샷에 명시된 나이·TM 시장가치 최우선 고정
+                                        age_shot = int(float(target_p.get("age", 0) or 0))
+                                        tm_shot = int(float(target_p.get("tm", 0) or 0))
+                                        cf_now["age"] = age_shot if age_shot > 0 else int(float(p_data.get("age", 25)))
+                                        cf_now["tm"] = tm_shot if tm_shot > 0 else int(float(p_data.get("tm", 3000)))
+                                        cf_now["fee"] = int(float(target_p.get("fee", p_data.get("fee", 0)) or 0))
+
                                         cf_now["from_team"] = str(p_data.get("from_team", target_p.get("from_team", ""))).replace(" ", "")
                                         cf_now["to_team"] = str(p_data.get("to_team", target_p.get("to_team", ""))).replace(" ", "")
                                         cf_now["from_logo"] = ""
                                         cf_now["to_logo"] = ""
-                                        cf_now["tm"] = int(float(p_data.get("tm", 3000)))
-                                        cf_now["fee"] = int(float(target_p.get("fee", p_data.get("fee", 0))))
                                         cf_now["wage"] = 0.0
                                         cf_now["notes"] = ""
                                         cf_now["trade_type"] = "🔴 방출 / 판매 (OUT)" if target_p.get("trade_type") == "OUT" else "🔵 영입 (IN)"
@@ -1100,7 +1108,18 @@ with tab1:
                                                 try: st.session_state[k_dst] = float(p_data[k_src])
                                                 except Exception: pass
 
-                                        st.session_state["last_saved_msg"] = f"🤖 '{cf_now['name']}' AI 검색 완료 (모델: {used_m2})! 1·2번 탭 입력칸을 검수·보완 후 저장해 주세요."
+                                        # AI 검색 근거 리포트 저장
+                                        st.session_state["last_ai_evidence"] = {
+                                            "name": cf_now["name"],
+                                            "model": used_m2,
+                                            "tm_fixed": tm_shot > 0,
+                                            "tm_val": cf_now["tm"],
+                                            "fee_val": cf_now["fee"],
+                                            "evidence": str(p_data.get("evidence", "")).strip(),
+                                            "sources": st.session_state.get("last_grounding_sources", [])
+                                        }
+
+                                        st.session_state["last_saved_msg"] = f"🤖 '{cf_now['name']}' AI 검색 완료 ({used_m2})! 아래 근거 리포트와 1·2번 탭 입력칸을 검수 후 저장해 주세요."
                                         st.session_state["form_key_id"] += 1
                                         st.rerun()
                                     else:
@@ -1108,7 +1127,24 @@ with tab1:
                         with c_rb2:
                             if st.button("🗑️ 명단 초기화", use_container_width=True, key="ai_roster_clear_btn"):
                                 st.session_state["extracted_roster"] = []
+                                st.session_state["last_ai_evidence"] = None
                                 st.rerun()
+
+    if st.session_state.get("last_ai_evidence"):
+        ev = st.session_state["last_ai_evidence"]
+        with st.expander(f"📑 AI 검색 근거 & 검수 리포트 — {ev['name']} ({ev['model']})", expanded=True):
+            tm_tag = "📸 스샷 Market value 최우선 고정" if ev.get("tm_fixed") else "🌐 AI 검색 추정"
+            st.caption(f"💰 적용된 TM 시장가치: **€{ev['tm_val']/100:.1f}m** ({tm_tag}) | 실제 이적료: **€{ev['fee_val']/100:.1f}m**")
+            if ev.get("evidence"):
+                st.markdown(ev["evidence"].replace("\n", "  \n"))
+            else:
+                st.info("AI가 별도 요약 문구를 반환하지 않았습니다. 1·2번 탭 입력 수치를 직접 검수해 주세요.")
+            if ev.get("sources"):
+                src_links = " · ".join([f"[{s['title']}]({s['uri']})" for s in ev["sources"]])
+                st.markdown(f"🔗 **참고한 실시간 웹 출처**: {src_links}")
+            if st.button("✖️ 근거 리포트 닫기", key="close_ai_ev_btn"):
+                st.session_state["last_ai_evidence"] = None
+                st.rerun()
 
     if ai_paste_toggle:
         with st.expander("🤖 제미나이 데이터 한 번에 붙여넣기 (1·2번 탭 20여 개 항목 자동 입력)", expanded=True):
