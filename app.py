@@ -1,5 +1,5 @@
 # ==============================================================================
-# [PART 1-A] 기본 설정 · 로고/SVG 엔진 · 밸런스 패치 · AI 스샷(TM/나이 포함) & 근거 리포트 엔진
+# [PART 1-A] 기본 설정 · 로고/SVG 엔진 · 밸런스 패치 · AI 기준시즌 강제검색 & 근거 리포트
 # ==============================================================================
 import streamlit as st
 import streamlit.components.v1 as components
@@ -488,7 +488,7 @@ def render_copyable_infographic(card_inner_html, filename="scouting_infographic"
         </script></body></html>"""
     components.html(full_doc, height=height, scrolling=True)
 
-# ================= [AI 자동화 엔진] 실시간 모델 탐색 · 스샷 TM/나이 추출 · 근거 리포트 =================
+# ================= [AI 자동화 엔진] 실시간 모델 탐색 · 스샷 TM/나이 추출 · 기준시즌 강제검색 =================
 DEFAULT_GEMINI_API_KEY = ""  # 로컬 전용 자동 키 입력칸 (Streamlit Cloud 배포 시 비워두고 Secrets 사용)
 
 FALLBACK_MODEL_CANDIDATES = [
@@ -500,6 +500,15 @@ FALLBACK_MODEL_CANDIDATES = [
     "gemini-2.5-flash",
     "gemini-2.5-pro",
     "gemini-2.5-flash-lite"
+]
+
+AI_SEARCH_SEASON_OPTIONS = [
+    "2025/26 시즌",
+    "2024/25 시즌",
+    "2026/27 시즌",
+    "2027/28 시즌",
+    "2028/29 시즌",
+    "✏️ 직접 입력 (새 시즌 추가)"
 ]
 
 def get_auto_gemini_key():
@@ -591,7 +600,6 @@ def call_gemini_with_fallback(api_key, parts, use_search=False, preferred_model=
                     cands = rj.get("candidates", [])
                     if cands:
                         txt = "".join([p.get("text", "") for p in cands[0].get("content", {}).get("parts", [])])
-                        # 구글 실시간 검색 출처(Grounding Metadata) 수집
                         gm = cands[0].get("groundingMetadata", {})
                         srcs = []
                         for ch in gm.get("groundingChunks", []):
@@ -630,12 +638,13 @@ def gemini_extract_roster_from_image(api_key, img_bytes, mime_type, preferred_mo
     except Exception as e:
         return [], used_m, f"JSON 파싱 오류: {e}"
 
-def gemini_search_player_stats(api_key, p_info, preferred_model=""):
+def gemini_search_player_stats(api_key, p_info, preferred_model="", target_season="2025/26 시즌"):
     tm_from_shot = int(float(p_info.get("tm", 0) or 0))
     age_from_shot = int(float(p_info.get("age", 0) or 0))
     tm_rule = f"스샷에 명시된 이적 당시 TM 시장가치 {tm_from_shot}을 그대로 사용" if tm_from_shot > 0 else "Transfermarkt 최신 시장가치 (만 유로 정수, 예: €40m -> 4000)"
     age_rule = f"스샷에 명시된 나이 {age_from_shot}을 그대로 사용" if age_from_shot > 0 else "만 나이 정수"
-    prompt = f"""축구 선수 '{p_info.get('name')}' (원소속팀: {p_info.get('from_team')}, 이적팀: {p_info.get('to_team')}, 스샷 TM시장가치: {tm_from_shot}만€, 이적료: {p_info.get('fee')}만€, 구분: {p_info.get('trade_type')})의 최신 Transfermarkt 및 직전 시즌 FotMob 리그 기록을 웹 검색해서 아래 JSON 형식으로만 출력해줘.
+    prompt = f"""축구 선수 '{p_info.get('name')}' (원소속팀: {p_info.get('from_team')}, 이적팀: {p_info.get('to_team')}, 스샷 TM시장가치: {tm_from_shot}만€, 이적료: {p_info.get('fee')}만€, 구분: {p_info.get('trade_type')})의 **반드시 '{target_season}' 정규리그 FotMob/Transfermarkt 기록만** 웹 검색해서 아래 JSON 형식으로만 출력해줘.
+⚠️ 매우 중요: 반드시 '{target_season}' 기록만 사용해야 하며, 그 이전 시즌(예: 2023/24 등) 기록을 절대 섞거나 대신 넣지 마. '{target_season}' 세부 스탯이 확인되지 않으면 0으로 두고 evidence에 미확인이라고 명시해.
 규칙:
 1. name: 영문 정식 표기 / nat: 한글 국적 (예: "그리스", "브라질", "잉글랜드") / from_team, to_team: 띄어쓰기 없는 짧은 한글 구단명
 2. age: {age_rule} / tm: {tm_rule} / fee: {p_info.get('fee')} (만 유로 정수) / wage: 무조건 0
@@ -648,7 +657,7 @@ def gemini_search_player_stats(api_key, p_info, preferred_model=""):
 9. tackles: 수비수/미드필더는 FotMob '수비적 행동(Defensive Actions)' 총합 우선, 확인 불가 시 태클 성공 수
 10. 확인되지 않는 세부 스탯(chances 등)은 억지로 지어내지 말고 0으로 기입
 11. evidence: 아래 4가지를 한국어 줄바꿈(\\n)으로 간결하게 정리한 검수 리포트 문자열:
-    - 📅 참고 시즌 및 소속: (예: 25/26 벨기에 주필러 리그 클럽브뤼헤 기준)
+    - 📅 참고 시즌 및 소속: ({target_season} 정규리그 소속팀/리그 명시)
     - 📊 주요 스탯·가치 근거: (출전/골/도움/xG/평점 및 TM 시장가치 확인 근거)
     - ⚙️ 가중치 판단 근거: (영입 구단 티어, 잔여 계약, 포지션·서브포지션 선택 이유)
     - ⚠️ 미확인/보완 필요 항목: (웹에서 못 찾아 0으로 둔 항목이나 추정치 안내)
@@ -670,6 +679,10 @@ if "last_ai_evidence" not in st.session_state:
     st.session_state["last_ai_evidence"] = None
 if "last_grounding_sources" not in st.session_state:
     st.session_state["last_grounding_sources"] = []
+if "ai_target_season_sel" not in st.session_state:
+    st.session_state["ai_target_season_sel"] = "2025/26 시즌"
+if "ai_target_season_custom" not in st.session_state:
+    st.session_state["ai_target_season_custom"] = "2029/30 시즌"
 
 with st.sidebar:
     st.markdown("### 🤖 제미나이 AI 자동화 설정")
@@ -949,7 +962,7 @@ tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
 ])
 _part1a_end = True
 # ==============================================================================
-# [PART 1-B] TAB 1: 적정 이적료 평가 (명단 접힘방지 · 스샷 TM/나이 고정 · AI 근거 리포트)
+# [PART 1-B] TAB 1: 적정 이적료 평가 (기준시즌 고정 드롭다운 · 명단 접힘방지 · AI 근거 리포트)
 # ==============================================================================
 with tab1:
     if st.session_state["last_saved_msg"]:
@@ -996,6 +1009,22 @@ with tab1:
             if not st.session_state.get("gemini_api_key_val"):
                 st.warning("⚠️ 좌측 사이드바에서 Gemini API 키를 먼저 입력하거나 Streamlit Secrets에 등록해 주세요.")
             else:
+                # 기준 시즌 고정 드롭다운 (직접 바꾸기 전까지 유지 + 새 시즌 직접 입력 지원)
+                sc_c1, sc_c2 = st.columns([1.4, 1.6])
+                with sc_c1:
+                    sel_s_idx = AI_SEARCH_SEASON_OPTIONS.index(st.session_state["ai_target_season_sel"]) if st.session_state["ai_target_season_sel"] in AI_SEARCH_SEASON_OPTIONS else 0
+                    chosen_s_opt = st.selectbox("📅 AI 스탯 검색 기준 시즌 (고정 유지)", AI_SEARCH_SEASON_OPTIONS, index=sel_s_idx, key="ai_season_dropdown")
+                    st.session_state["ai_target_season_sel"] = chosen_s_opt
+                with sc_c2:
+                    if chosen_s_opt == "✏️ 직접 입력 (새 시즌 추가)":
+                        custom_s_val = st.text_input("새 시즌 직접 입력 (예: 2029/30 시즌)", value=st.session_state["ai_target_season_custom"], key="ai_season_custom_in")
+                        st.session_state["ai_target_season_custom"] = custom_s_val.strip() or "2029/30 시즌"
+                        active_search_season = st.session_state["ai_target_season_custom"]
+                    else:
+                        active_search_season = chosen_s_opt
+                        st.write("")
+                        st.caption(f"🔒 현재 **{active_search_season}** 정규리그 기록만 검색하도록 고정되어 있습니다.")
+
                 up_c1, up_c2 = st.columns([2, 1])
                 with up_c1:
                     roster_img = st.file_uploader("이적 명단 스크린샷 업로드 (PNG / JPG / WEBP)", type=["png", "jpg", "jpeg", "webp"], key="ai_roster_uploader")
@@ -1030,11 +1059,11 @@ with tab1:
                         sel_idx_r = st.selectbox("AI로 검색해 입력할 선수 선택", range(len(opt_labels)), format_func=lambda i: opt_labels[i], key="ai_roster_sel")
                         c_rb1, c_rb2 = st.columns([3, 1])
                         with c_rb1:
-                            if st.button("⚡ 선택한 선수 AI 실시간 검색 & 1·2번 탭 자동 채우기", type="primary", use_container_width=True, key="ai_search_fill_btn"):
+                            if st.button(f"⚡ 선택한 선수 [{active_search_season}] AI 검색 & 1·2번 탭 자동 채우기", type="primary", use_container_width=True, key="ai_search_fill_btn"):
                                 target_p = roster_list[sel_idx_r]
-                                with st.spinner(f"'{target_p.get('name')}' 최신 TM/FotMob 데이터를 실시간 검색 중입니다..."):
+                                with st.spinner(f"'{target_p.get('name')}'의 {active_search_season} TM/FotMob 데이터를 검색 중입니다..."):
                                     p_data, used_m2, err_m2 = gemini_search_player_stats(
-                                        st.session_state["gemini_api_key_val"], target_p, active_gemini_model
+                                        st.session_state["gemini_api_key_val"], target_p, active_gemini_model, target_season=active_search_season
                                     )
                                     if err_m2:
                                         st.error(f"⚠️ 검색 실패: {err_m2}")
@@ -1111,6 +1140,7 @@ with tab1:
                                         # AI 검색 근거 리포트 저장
                                         st.session_state["last_ai_evidence"] = {
                                             "name": cf_now["name"],
+                                            "season": active_search_season,
                                             "model": used_m2,
                                             "tm_fixed": tm_shot > 0,
                                             "tm_val": cf_now["tm"],
@@ -1119,7 +1149,7 @@ with tab1:
                                             "sources": st.session_state.get("last_grounding_sources", [])
                                         }
 
-                                        st.session_state["last_saved_msg"] = f"🤖 '{cf_now['name']}' AI 검색 완료 ({used_m2})! 아래 근거 리포트와 1·2번 탭 입력칸을 검수 후 저장해 주세요."
+                                        st.session_state["last_saved_msg"] = f"🤖 '{cf_now['name']}' [{active_search_season}] AI 검색 완료 ({used_m2})! 아래 근거 리포트와 1·2번 탭 입력칸을 검수 후 저장해 주세요."
                                         st.session_state["form_key_id"] += 1
                                         st.rerun()
                                     else:
@@ -1132,7 +1162,8 @@ with tab1:
 
     if st.session_state.get("last_ai_evidence"):
         ev = st.session_state["last_ai_evidence"]
-        with st.expander(f"📑 AI 검색 근거 & 검수 리포트 — {ev['name']} ({ev['model']})", expanded=True):
+        s_tag = ev.get("season", "")
+        with st.expander(f"📑 AI 검색 근거 & 검수 리포트 — {ev['name']} [{s_tag}] ({ev['model']})", expanded=True):
             tm_tag = "📸 스샷 Market value 최우선 고정" if ev.get("tm_fixed") else "🌐 AI 검색 추정"
             st.caption(f"💰 적용된 TM 시장가치: **€{ev['tm_val']/100:.1f}m** ({tm_tag}) | 실제 이적료: **€{ev['fee_val']/100:.1f}m**")
             if ev.get("evidence"):
