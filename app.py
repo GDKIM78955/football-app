@@ -1,5 +1,5 @@
 # ==============================================================================
-# [PART 1-A] 기본 설정 · 로고/SVG 엔진 · 밸런스 패치 · 실시간 AI 모델 자동 조회·탐색
+# [PART 1-A] 기본 설정 · 로고/SVG 엔진 · 밸런스 패치 · 실시간 AI 모델 자동 조회·탐색(429 폴백)
 # ==============================================================================
 import streamlit as st
 import streamlit.components.v1 as components
@@ -9,6 +9,7 @@ import requests
 import json
 import math
 import re
+import time
 import base64
 from io import BytesIO
 from PIL import Image
@@ -487,7 +488,7 @@ def render_copyable_infographic(card_inner_html, filename="scouting_infographic"
         </script></body></html>"""
     components.html(full_doc, height=height, scrolling=True)
 
-# ================= [AI 자동화 엔진] 구글 서버 실시간 모델 목록 조회 · 병렬 테스트 · 자동 폴백 =================
+# ================= [AI 자동화 엔진] 구글 서버 실시간 모델 목록 조회 · 병렬 테스트 · 429 자동 폴백 =================
 DEFAULT_GEMINI_API_KEY = ""  # 로컬 전용 자동 키 입력칸 (Streamlit Cloud 배포 시 비워두고 Secrets 사용)
 
 FALLBACK_MODEL_CANDIDATES = [
@@ -545,7 +546,6 @@ def _probe_single_model(args):
 def probe_all_gemini_models(api_key):
     clean_key = str(api_key).strip().strip('"').strip("'")
     if not clean_key: return [], []
-    # 1단계: 구글 서버에서 내 키로 현재 활성화된 실제 모델 목록 직접 조회
     dynamic_models = []
     try:
         lr = requests.get("https://generativelanguage.googleapis.com/v1beta/models", headers=get_gemini_headers(clean_key), timeout=10)
@@ -572,28 +572,30 @@ def call_gemini_with_fallback(api_key, parts, use_search=False, preferred_model=
     base_order = working_list if working_list else FALLBACK_MODEL_CANDIDATES
     models_to_try = ([preferred_model] if preferred_model else []) + [m for m in base_order if m != preferred_model]
     last_err = ""
-    for m_name in models_to_try:
-        url = get_gemini_endpoint(clean_key, m_name)
-        payload = {"contents": [{"role": "user", "parts": parts}]}
-        if use_search: payload["tools"] = [{"google_search": {}}]
-        try:
-            r = requests.post(url, headers=headers, json=payload, timeout=45)
-            if r.status_code == 200:
-                cands = r.json().get("candidates", [])
-                if cands:
-                    txt = "".join([p.get("text", "") for p in cands[0].get("content", {}).get("parts", [])])
-                    if txt.strip(): return txt, m_name, None
-            elif use_search and r.status_code == 400:
-                payload.pop("tools", None)
-                r2 = requests.post(url, headers=headers, json=payload, timeout=45)
-                if r2.status_code == 200:
-                    cands = r2.json().get("candidates", [])
+
+    # 1차 시도: 요청된 모드(실시간 검색 포함 시 검색 ON) / 2차 시도: 검색 429/400 차단 시 일반 지식 모드 자동 전환
+    search_modes = [True, False] if use_search else [False]
+    for search_flag in search_modes:
+        for m_name in models_to_try:
+            url = get_gemini_endpoint(clean_key, m_name)
+            payload = {"contents": [{"role": "user", "parts": parts}]}
+            if search_flag:
+                payload["tools"] = [{"google_search": {}}]
+            try:
+                r = requests.post(url, headers=headers, json=payload, timeout=45)
+                if r.status_code == 429:
+                    time.sleep(2.0)
+                    r = requests.post(url, headers=headers, json=payload, timeout=45)
+                if r.status_code == 200:
+                    cands = r.json().get("candidates", [])
                     if cands:
                         txt = "".join([p.get("text", "") for p in cands[0].get("content", {}).get("parts", [])])
-                        if txt.strip(): return txt, m_name, None
-            last_err = f"{m_name} (HTTP {r.status_code})"
-        except Exception as e:
-            last_err = f"{m_name} ({e})"
+                        if txt.strip():
+                            mode_tag = m_name if (not use_search or search_flag) else f"{m_name} (일반모드)"
+                            return txt, mode_tag, None
+                last_err = f"{m_name} (HTTP {r.status_code})"
+            except Exception as e:
+                last_err = f"{m_name} ({e})"
     return "", "", last_err
 
 def gemini_extract_roster_from_image(api_key, img_bytes, mime_type, preferred_model=""):
