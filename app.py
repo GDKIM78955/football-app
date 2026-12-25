@@ -962,7 +962,7 @@ tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
 ])
 _part1a_end = True
 # ==============================================================================
-# [PART 1-B] TAB 1: 적정 이적료 평가 (기준시즌 고정 드롭다운 · 명단 접힘방지 · AI 근거 리포트)
+# [PART 1-B] TAB 1: 적정 이적료 평가 (기준시즌 고정 · 안전범위 보정 · AI 근거 리포트)
 # ==============================================================================
 with tab1:
     if st.session_state["last_saved_msg"]:
@@ -1009,7 +1009,6 @@ with tab1:
             if not st.session_state.get("gemini_api_key_val"):
                 st.warning("⚠️ 좌측 사이드바에서 Gemini API 키를 먼저 입력하거나 Streamlit Secrets에 등록해 주세요.")
             else:
-                # 기준 시즌 고정 드롭다운 (직접 바꾸기 전까지 유지 + 새 시즌 직접 입력 지원)
                 sc_c1, sc_c2 = st.columns([1.4, 1.6])
                 with sc_c1:
                     sel_s_idx = AI_SEARCH_SEASON_OPTIONS.index(st.session_state["ai_target_season_sel"]) if st.session_state["ai_target_season_sel"] in AI_SEARCH_SEASON_OPTIONS else 0
@@ -1072,12 +1071,13 @@ with tab1:
                                         cf_now["name"] = str(p_data.get("name", target_p.get("name", ""))).strip()
                                         cf_now["nat"] = str(p_data.get("nat", "")).strip()
 
-                                        # 스샷에 명시된 나이·TM 시장가치 최우선 고정
+                                        # 스샷에 명시된 나이·TM 시장가치 최우선 고정 (안전 범위 적용)
                                         age_shot = int(float(target_p.get("age", 0) or 0))
                                         tm_shot = int(float(target_p.get("tm", 0) or 0))
-                                        cf_now["age"] = age_shot if age_shot > 0 else int(float(p_data.get("age", 25)))
-                                        cf_now["tm"] = tm_shot if tm_shot > 0 else int(float(p_data.get("tm", 3000)))
-                                        cf_now["fee"] = int(float(target_p.get("fee", p_data.get("fee", 0)) or 0))
+                                        raw_age = age_shot if age_shot > 0 else int(float(p_data.get("age", 25) or 25))
+                                        cf_now["age"] = max(15, min(45, raw_age))
+                                        cf_now["tm"] = max(0, tm_shot if tm_shot > 0 else int(float(p_data.get("tm", 3000) or 3000)))
+                                        cf_now["fee"] = max(0, int(float(target_p.get("fee", p_data.get("fee", 0)) or 0)))
 
                                         cf_now["from_team"] = str(p_data.get("from_team", target_p.get("from_team", ""))).replace(" ", "")
                                         cf_now["to_team"] = str(p_data.get("to_team", target_p.get("to_team", ""))).replace(" ", "")
@@ -1114,28 +1114,52 @@ with tab1:
                                         rg_str = str(p_data.get("reg_status", "일반")).strip()
                                         cf_now["reg_status"] = next((k for k in REGISTRATION_WEIGHTS if rg_str and rg_str in k), list(REGISTRATION_WEIGHTS.keys())[0])
 
-                                        # 2번 탭 FotMob 스탯 자동 채우기
-                                        int_map = {
-                                            "matches": "f_matches", "starts": "f_starts", "mins": "f_mins",
-                                            "goals": "f_goals", "assists": "f_assists", "shots": "f_shots", "sot": "f_sot",
-                                            "chances": "f_chances", "big_chances": "f_big_chances", "pk": "f_pk",
-                                            "dribbles": "f_dribbles", "touches_box": "f_touches_box", "tackles": "f_tackles",
-                                            "gk_saves": "f_gk_saves", "gk_conceded": "f_gk_conceded", "gk_cs": "f_gk_cs",
-                                            "gk_errors": "f_gk_errors", "gk_claims": "f_gk_claims"
+                                        # 2번 탭 FotMob 스탯 자동 채우기 (StreamlitValueBelowMinError 방지 안전 범위 적용)
+                                        int_bounds = {
+                                            "matches": ("f_matches", 1, 70),
+                                            "starts": ("f_starts", 0, 70),
+                                            "mins": ("f_mins", 1, 6000),
+                                            "goals": ("f_goals", 0, 100),
+                                            "assists": ("f_assists", 0, 100),
+                                            "shots": ("f_shots", 0, 400),
+                                            "sot": ("f_sot", 0, 250),
+                                            "chances": ("f_chances", 0, 300),
+                                            "big_chances": ("f_big_chances", 0, 100),
+                                            "pk": ("f_pk", 0, 30),
+                                            "dribbles": ("f_dribbles", 0, 300),
+                                            "touches_box": ("f_touches_box", 0, 600),
+                                            "tackles": ("f_tackles", 0, 800),
+                                            "gk_saves": ("f_gk_saves", 0, 300),
+                                            "gk_conceded": ("f_gk_conceded", 0, 150),
+                                            "gk_cs": ("f_gk_cs", 0, 50),
+                                            "gk_errors": ("f_gk_errors", 0, 20),
+                                            "gk_claims": ("f_gk_claims", 0, 150)
                                         }
-                                        flt_map = {
-                                            "rating": "f_rating", "xg": "f_xg", "xa": "f_xa",
-                                            "pass_pct": "f_pass_pct", "duels_pct": "f_duels_pct", "aerial_pct": "f_aerial_pct",
-                                            "gk_prevented": "f_gk_prevented"
+                                        flt_bounds = {
+                                            "rating": ("f_rating", 5.0, 10.0, 6.80),
+                                            "xg": ("f_xg", 0.0, 80.0, 0.0),
+                                            "xa": ("f_xa", 0.0, 50.0, 0.0),
+                                            "pass_pct": ("f_pass_pct", 0.0, 100.0, 80.0),
+                                            "duels_pct": ("f_duels_pct", 0.0, 100.0, 50.0),
+                                            "aerial_pct": ("f_aerial_pct", 0.0, 100.0, 50.0),
+                                            "gk_prevented": ("f_gk_prevented", -20.0, 25.0, 0.0)
                                         }
-                                        for k_src, k_dst in int_map.items():
+                                        for k_src, (k_dst, lo, hi) in int_bounds.items():
                                             if k_src in p_data and p_data[k_src] is not None:
-                                                try: st.session_state[k_dst] = int(float(p_data[k_src]))
-                                                except Exception: pass
-                                        for k_src, k_dst in flt_map.items():
+                                                try:
+                                                    v_int = int(float(p_data[k_src]))
+                                                    st.session_state[k_dst] = max(lo, min(hi, v_int))
+                                                except Exception:
+                                                    st.session_state[k_dst] = lo
+                                        for k_src, (k_dst, lo, hi, fallback_v) in flt_bounds.items():
                                             if k_src in p_data and p_data[k_src] is not None:
-                                                try: st.session_state[k_dst] = float(p_data[k_src])
-                                                except Exception: pass
+                                                try:
+                                                    v_flt = float(p_data[k_src])
+                                                    if k_src == "rating" and v_flt <= 0:
+                                                        v_flt = fallback_v
+                                                    st.session_state[k_dst] = round(max(lo, min(hi, v_flt)), 2)
+                                                except Exception:
+                                                    st.session_state[k_dst] = fallback_v
 
                                         # AI 검색 근거 리포트 저장
                                         st.session_state["last_ai_evidence"] = {
@@ -1202,7 +1226,11 @@ with tab1:
                         }
                         for s_k, st_k in stat_map.items():
                             if s_k in parsed:
-                                st.session_state[st_k] = float(parsed[s_k]) if s_k in ["rating", "xg", "xa"] else int(float(parsed[s_k]))
+                                val_p = float(parsed[s_k]) if s_k in ["rating", "xg", "xa"] else int(float(parsed[s_k]))
+                                if s_k == "matches": val_p = max(1, min(70, val_p))
+                                elif s_k == "mins": val_p = max(1, min(6000, val_p))
+                                elif s_k == "rating": val_p = max(5.0, min(10.0, val_p if val_p > 0 else 6.80))
+                                st.session_state[st_k] = val_p
                         st.session_state["form_key_id"] += 1
                         st.success("✅ 제미나이 데이터가 1·2번 탭에 완벽하게 자동 입력되었습니다!")
                         st.rerun()
@@ -1257,7 +1285,7 @@ with tab1:
                         st.session_state["current_form"] = {
                             "name": str(rd.get("선수명", "")),
                             "nat": str(rd.get("국적", "")),
-                            "age": int(find_val(rd, ["나이"], 28)),
+                            "age": max(15, min(45, int(find_val(rd, ["나이"], 28)))),
                             "from_team": str(rd.get("원소속팀명", "")),
                             "to_team": str(rd.get("이적팀명", "")),
                             "from_logo": saved_from_logo,
@@ -1282,10 +1310,10 @@ with tab1:
                             "urgency": urg_match
                         }
 
-                        st.session_state["f_matches"] = int(find_val(rd, ["이전_출전경기", "직전_경기수", "출전경기", "matches"], 28))
-                        st.session_state["f_starts"] = int(find_val(rd, ["선발출전", "직전_선발", "선발", "starts"], 25))
-                        st.session_state["f_mins"] = int(find_val(rd, ["이전_출전시간", "직전_출전시간", "출전시간", "mins"], 2206))
-                        st.session_state["f_rating"] = float(find_val(rd, ["이전_FotMob평점", "직전_평점", "이전평점", "FotMob평점", "평점", "rating"], 7.32))
+                        st.session_state["f_matches"] = max(1, min(70, int(find_val(rd, ["이전_출전경기", "직전_경기수", "출전경기", "matches"], 28))))
+                        st.session_state["f_starts"] = max(0, min(70, int(find_val(rd, ["선발출전", "직전_선발", "선발", "starts"], 25))))
+                        st.session_state["f_mins"] = max(1, min(6000, int(find_val(rd, ["이전_출전시간", "직전_출전시간", "출전시간", "mins"], 2206))))
+                        st.session_state["f_rating"] = max(5.0, min(10.0, float(find_val(rd, ["이전_FotMob평점", "직전_평점", "이전평점", "FotMob평점", "평점", "rating"], 7.32))))
                         st.session_state["f_goals"] = int(find_val(rd, ["이전_골", "직전_골", "골", "goals"], 16))
                         st.session_state["f_xg"] = float(find_val(rd, ["이전_xg", "직전_xg", "xg"], 17.44))
                         st.session_state["f_shots"] = int(find_val(rd, ["이전_총슈팅", "직전_슈팅", "슈팅", "shots"], 88))
@@ -1331,7 +1359,7 @@ with tab1:
         c_n1, c_n2, c_n3 = st.columns([2, 1, 1])
         with c_n1: player_name = st.text_input("선수 이름", value=cf.get("name", ""), placeholder="예: Ezri Konsa", key=f"name_{k_id}")
         with c_n2: player_nat = st.text_input("국적", value=cf.get("nat", ""), placeholder="예: 잉글랜드", key=f"nat_{k_id}")
-        with c_n3: player_age = st.number_input("나이(만)", min_value=15, max_value=45, value=cf.get("age", 28), key=f"age_{k_id}")
+        with c_n3: player_age = st.number_input("나이(만)", min_value=15, max_value=45, value=max(15, min(45, int(cf.get("age", 28)))), key=f"age_{k_id}")
 
         if not edit_toggle and player_name.strip() and not history_df.empty and "선수명" in history_df.columns:
             dup_matches = history_df[
@@ -1441,7 +1469,7 @@ with tab1:
             else:
                 st.markdown(f"- **공격 실적**: `{st.session_state['f_goals']}골 {st.session_state['f_assists']}도움` (xG `{st.session_state['f_xg']:.2f}` / xA `{st.session_state['f_xa']:.2f}`) | **평점**: `★ {cur_rating:.2f}` ({opta_desc})")
 
-        tm_market_value = st.number_input("트랜스퍼마르크트 시장 가치 (만 유로, €)", min_value=0, value=cf.get("tm", 4500), step=50, key=f"tm_{k_id}")
+        tm_market_value = st.number_input("트랜스퍼마르크트 시장 가치 (만 유로, €)", min_value=0, value=max(0, int(cf.get("tm", 4500))), step=50, key=f"tm_{k_id}")
         if tm_market_value > 0: st.caption(f"💡 시장가치 환산: **{fmt_tm_kor(tm_market_value)}** ({format_currency_desc(tm_market_value)})")
 
         is_loan_type = "임대" in transfer_type and "의무" not in transfer_type
@@ -1457,7 +1485,7 @@ with tab1:
         else:
             fee_label = "실제 방출(판매) 보장 이적료 (만 유로, €)" if is_out_trade else "실제 영입(지출) 보장 이적료 (만 유로, €)"
 
-        actual_transfer_fee = st.number_input(fee_label, min_value=0, value=0 if is_undisclosed else cf.get("fee", 0), step=50, key=f"fee_{k_id}", disabled=is_undisclosed)
+        actual_transfer_fee = st.number_input(fee_label, min_value=0, value=0 if is_undisclosed else max(0, int(cf.get("fee", 0))), step=50, key=f"fee_{k_id}", disabled=is_undisclosed)
 
         if is_undisclosed:
             st.info("💡 **비공개 이적 선택됨**: 시장 적정가와 동일하게 추정하여 분석합니다.")
@@ -1467,7 +1495,7 @@ with tab1:
             st.caption(f"💡 실제금액 환산: **{fmt_tm_kor(actual_transfer_fee)}** ({format_currency_desc(actual_transfer_fee)})")
 
         with st.expander("💼 [선택/수정 입력] 주급(Weekly Wage) & 연간 총비용 분석", expanded=True if cf.get("wage", 0.0) > 0 or is_fa or is_loan_type else False):
-            weekly_wage_in = st.number_input("선수 주급 (만 유로, €/주 · 기본 0 통일)", min_value=0.0, value=float(cf.get("wage", 0.0)), step=0.5, key=f"wage_{k_id}")
+            weekly_wage_in = st.number_input("선수 주급 (만 유로, €/주 · 기본 0 통일)", min_value=0.0, value=max(0.0, float(cf.get("wage", 0.0))), step=0.5, key=f"wage_{k_id}")
             annual_wage_eur = weekly_wage_in * 52
             annual_transfer_amort = (actual_transfer_fee / 4.0) if (actual_transfer_fee > 0 and not is_loan_type) else actual_transfer_fee
             total_annual_cost = annual_transfer_amort + annual_wage_eur
